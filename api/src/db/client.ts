@@ -22,6 +22,10 @@ export const connectDb = (url: string, options: ConnectOptions = {}): Sql => {
   current = postgres(url, {
     max: options.max ?? 10,
     connect_timeout: 10,
+    // DB_DEBUG=1 logs every statement as it is sent (diagnosing pooler problems; never leave on).
+    ...(process.env.DB_DEBUG === '1'
+      ? { debug: (connection: number, query: string) => console.log(JSON.stringify({ sql: query.replace(/\s+/g, ' ').slice(0, 110), connection, at: Date.now() })) }
+      : {}),
     ...(options.maxPipeline !== undefined ? { max_pipeline: options.maxPipeline } : {}),
     transform: { ...postgres.camel, undefined: null },
     // Supabase's connection pooler runs in transaction mode, which does not support named prepared statements.
