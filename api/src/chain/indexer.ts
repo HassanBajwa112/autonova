@@ -19,8 +19,8 @@ export interface IndexerStatus {
 export interface Indexer {
   start(): void;
   stop(): void;
-  /** Process every new block once. Exposed for tests and scripts. */
-  syncOnce(): Promise<void>;
+  /** Process every new block once. With `budgetMs`, stop cleanly (between events) once that much time has passed. */
+  syncOnce(opts?: { budgetMs?: number }): Promise<void>;
   status(): IndexerStatus;
 }
 
@@ -32,6 +32,8 @@ export const createIndexer = (opts: {
   pollMs: number;
   fraud?: FraudService;
   onRegistered?: (tokenId: number) => void;
+  /** Stay this many blocks behind the newest, for public RPCs whose nodes disagree by a block. 0 for a local chain. */
+  confirmations?: number;
 }): Indexer => {
   const { chain } = opts;
   const status: IndexerStatus = {
@@ -59,18 +61,19 @@ export const createIndexer = (opts: {
     return at;
   };
 
-  const doSync = async () => {
+  const doSync = async (deadline?: number) => {
     if (!chain.isConfigured() || !chain.publicClient || !chain.registryAddress) return;
     // Only one instance indexes at a time (matters when several serverless instances run together).
     if (!(await acquireIndexerLease(stateId, 30))) return;
     try {
-      await syncChain();
+      await syncChain(deadline);
     } finally {
       await releaseIndexerLease(stateId).catch(() => undefined);
     }
   };
 
-  const syncChain = async () => {
+  const syncChain = async (deadline?: number) => {
+    const outOfTime = () => deadline !== undefined && Date.now() > deadline;
     const client = chain.publicClient!;
     if (!reconciled) {
       const genesis = await client.getBlock({ blockNumber: 0n });
@@ -79,10 +82,14 @@ export const createIndexer = (opts: {
     }
     const saved = await getIndexerBlock(stateId);
     let from = saved !== undefined ? BigInt(saved) + 1n : chain.deployBlock;
-    const head = await client.getBlockNumber();
-    status.headBlock = Number(head);
+    // Hosted RPCs sit behind load balancers whose nodes can be a block behind each other; with a margin,
+    // a log query never names a block the answering node lacks.
+    const newest = await client.getBlockNumber();
+    const margin = BigInt(opts.confirmations ?? 0);
+    const head = newest > margin ? newest - margin : 0n;
+    status.headBlock = Number(newest);
 
-    while (from <= head) {
+    while (from <= head && !outOfTime()) {
       const to = from + CHUNK - 1n > head ? head : from + CHUNK - 1n;
       const events = (await client.getContractEvents({
         address: chain.registryAddress!,
@@ -91,7 +98,12 @@ export const createIndexer = (opts: {
         toBlock: to,
       })) as unknown as ChainEvent[];
 
+      let finished = true;
       for (const event of events) {
+        if (outOfTime()) {
+          finished = false; // pick this chunk up again next time; every handler is idempotent
+          break;
+        }
         await handleEvent(event, {
           chain,
           at: await blockTime(event.blockNumber),
@@ -99,19 +111,20 @@ export const createIndexer = (opts: {
           onRegistered: opts.onRegistered,
         });
       }
+      if (!finished) break;
       await setIndexerBlock(stateId, Number(to));
       status.lastBlock = Number(to);
       from = to + 1n;
     }
     if (status.lastBlock === null) status.lastBlock = saved ?? Number(chain.deployBlock) - 1;
-    status.lagBlocks = Number(head) - (status.lastBlock ?? 0);
+    status.lagBlocks = Number(newest) - (status.lastBlock ?? 0);
     status.lastSyncAt = new Date().toISOString();
     status.lastError = null;
   };
 
-  const syncOnce = () => {
+  const syncOnce = (syncOpts: { budgetMs?: number } = {}) => {
     // Never run two syncs at once; a second caller waits for the one in flight.
-    syncing ??= doSync().finally(() => {
+    syncing ??= doSync(syncOpts.budgetMs !== undefined ? Date.now() + syncOpts.budgetMs : undefined).finally(() => {
       syncing = undefined;
     });
     return syncing;

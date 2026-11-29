@@ -8,7 +8,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Express } from 'express';
-import { connectDb } from './db/client.ts';
+import { connectDb, resetDb } from './db/client.ts';
 import { loadConfig } from './config.ts';
 import { logger } from './logger.ts';
 import { createApp } from './app.ts';
@@ -21,7 +21,9 @@ import { createFraudService } from './fraud/service.ts';
 import { runTaxReminders } from './modules/notifications/deadlines.ts';
 
 const SYNC_EVERY_MS = 8_000;
-const SYNC_BUDGET_MS = 7_000;
+const SYNC_BUDGET_MS = 8_000;
+/** After this long without a request the function may have been frozen: its database connection is not trusted. */
+const IDLE_RESET_MS = 3_000;
 const REMIND_EVERY_MS = 6 * 3600 * 1000;
 
 interface Booted {
@@ -32,6 +34,7 @@ interface Booted {
 let booted: Promise<Booted> | undefined;
 let lastSyncStarted = 0;
 let lastReminders = 0;
+let lastActivity = 0;
 
 const boot = async (): Promise<Booted> => {
   const config = loadConfig();
@@ -51,6 +54,7 @@ const boot = async (): Promise<Booted> => {
     chain,
     enabled: true,
     pollMs: 0,
+    confirmations: 1,
     fraud: deps.fraud,
     onRegistered: (tokenId) => {
       certificates.issue(tokenId).catch((error) => logger.error({ err: error, tokenId }, 'Certificate issue failed'));
@@ -59,16 +63,19 @@ const boot = async (): Promise<Booted> => {
   return { app: createApp(deps, indexer.status), indexer };
 };
 
-/** Bring the database up to the chain's head, at most every few seconds, never longer than the budget. */
+/**
+ * Bring the database up to the chain, at most every few seconds. All the work finishes before the
+ * response is sent (the indexer stops itself at the budget): a serverless function is frozen once it
+ * answers, so nothing may be left running in the background.
+ */
 const syncIfStale = async ({ indexer }: Booted) => {
   const now = Date.now();
   if (now - lastSyncStarted < SYNC_EVERY_MS) return;
   lastSyncStarted = now;
-  const sync = indexer.syncOnce().catch((error) => logger.warn({ err: error }, 'On-demand chain sync failed'));
-  await Promise.race([sync, new Promise((resolve) => setTimeout(resolve, SYNC_BUDGET_MS))]);
+  await indexer.syncOnce({ budgetMs: SYNC_BUDGET_MS }).catch((error) => logger.warn({ err: error }, 'On-demand chain sync failed'));
   if (now - lastReminders > REMIND_EVERY_MS) {
     lastReminders = now;
-    void runTaxReminders().catch((error) => logger.warn({ err: error }, 'Tax reminders failed'));
+    await runTaxReminders().catch((error) => logger.warn({ err: error }, 'Tax reminders failed'));
   }
 };
 
@@ -92,6 +99,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   try {
     booted ??= boot();
     const ready = await booted;
+    // The function may have been frozen since the last request: do not trust the old connection.
+    if (lastActivity && Date.now() - lastActivity > IDLE_RESET_MS) await resetDb();
+    res.once('close', () => {
+      lastActivity = Date.now();
+    });
     restoreUrl(req);
 
     // Vercel may already have parsed the body; tell body-parser so it does not wait for a stream that is gone.

@@ -6,10 +6,15 @@ import postgres, { type Helper, type Sql } from 'postgres';
  * as NULL so "clear this field" is simply `{ field: undefined }`.
  */
 let current: Sql | undefined;
+let lastUrl = '';
+let lastOptions: { max?: number } = {};
 
 export const connectDb = (url: string, options: { max?: number } = {}): Sql => {
+  lastUrl = url;
+  lastOptions = options;
   current = postgres(url, {
     max: options.max ?? 10,
+    connect_timeout: 10,
     transform: { ...postgres.camel, undefined: null },
     // Supabase's connection pooler runs in transaction mode, which does not support named prepared statements.
     prepare: false,
@@ -26,6 +31,18 @@ export const disconnectDb = async () => {
 };
 
 export const isDbConnected = () => current !== undefined;
+
+/**
+ * Drop the pool and open a fresh one. Serverless hosts freeze a function between requests, which
+ * leaves its connection dead on the database side; the next query would hang until the platform
+ * timeout. The serverless entry calls this when the function has been idle for a few seconds.
+ */
+export const resetDb = async () => {
+  if (!current) return;
+  const old = current;
+  connectDb(lastUrl, lastOptions);
+  await old.end({ timeout: 0 }).catch(() => undefined);
+};
 
 const pool = (): Sql => {
   if (!current) throw new Error('The database is not connected. Call connectDb() first.');
