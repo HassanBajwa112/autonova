@@ -72,6 +72,18 @@ class Api {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Wallets upgraded to smart accounts (EIP-7702) may have only one transaction in flight: wait and retry. */
+const withRetry = async <T>(run: () => Promise<T>): Promise<T> => {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      if (attempt >= 6 || !/in-flight|nonce too low|replacement transaction underpriced/i.test(String(error))) throw error;
+      await sleep(15_000);
+    }
+  }
+};
 const say = (text: string) => console.log(text);
 
 interface Application {
@@ -183,7 +195,7 @@ const main = async () => {
           {},
         );
         const { inspectionId, applicant, spec } = prepared.transaction.args;
-        const hash = await admin.client.writeContract({ address: registry, abi: taxTronRegistryAbi, functionName: 'approveInspection', args: [inspectionId, applicant, spec as never] });
+        const hash = await withRetry(() => admin.client.writeContract({ address: registry, abi: taxTronRegistryAbi, functionName: 'approveInspection', args: [inspectionId, applicant, spec as never] }));
         await publicClient.waitForTransactionReceipt({ hash });
         application = await waitForStatus(staff, application.applicationId, 'approved');
         say(`  ${label}: approved on-chain, plate ${application.plate} (tx ${hash.slice(0, 12)}…)`);
@@ -195,7 +207,8 @@ const main = async () => {
           say(`  ${label}: waiting for payment, but this wallet has only ${formatEther(balance)} ETH. Fund it, then run the script again.`);
           continue;
         }
-        const hash = await wallet.client.writeContract({ address: registry, abi: taxTronRegistryAbi, functionName: 'payRegistrationFee', args: [application.inspectionId as Hex], value: fee });
+        const inspectionIdToPay = application.inspectionId as Hex;
+        const hash = await withRetry(() => wallet.client.writeContract({ address: registry, abi: taxTronRegistryAbi, functionName: 'payRegistrationFee', args: [inspectionIdToPay], value: fee }));
         await publicClient.waitForTransactionReceipt({ hash });
         application = await waitForStatus(api, application.applicationId, 'registered');
         say(`  ${label}: REGISTERED, plate ${application.plate} (tx ${hash.slice(0, 12)}…)`);
