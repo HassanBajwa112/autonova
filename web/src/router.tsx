@@ -17,6 +17,7 @@ import { ApplicationDetail } from './pages/citizen/ApplicationDetail.tsx';
 import { Vehicles } from './pages/citizen/Vehicles.tsx';
 import { VehicleDetail } from './pages/citizen/VehicleDetail.tsx';
 import { Transfers } from './pages/citizen/Transfers.tsx';
+import { FindVehicle } from './pages/citizen/FindVehicle.tsx';
 import { History } from './pages/citizen/History.tsx';
 import { Notifications } from './pages/citizen/Notifications.tsx';
 
@@ -65,6 +66,7 @@ export const router = createBrowserRouter([
       { path: '/vehicles', element: citizen(<Vehicles />) },
       { path: '/vehicles/:tokenId', element: citizen(<VehicleDetail />) },
       { path: '/transfers', element: citizen(<Transfers />) },
+      { path: '/transfers/find', element: citizen(<FindVehicle />) },
       { path: '/history', element: citizen(<History />) },
       { path: '/notifications', element: <RequireRole roles={['citizen', 'inspector', 'admin']}><Notifications /></RequireRole> },
       {

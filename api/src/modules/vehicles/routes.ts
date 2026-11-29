@@ -26,6 +26,7 @@ export const serializeVehicle = (v: Vehicle) => ({
   registeredAt: v.registeredAt,
   registrationNumber: v.plate,
   isVerified: v.isVerified,
+  chassisNumber: v.chassisNumber ?? null,
   color: v.color ?? null,
   fuelType: v.fuelType ?? null,
   archived: v.archived,

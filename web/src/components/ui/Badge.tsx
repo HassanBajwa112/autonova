@@ -26,6 +26,8 @@ const STATUS: Record<string, { tone: Tone; label: string }> = {
   requested: { tone: 'info', label: 'Awaiting approval' },
   completed: { tone: 'success', label: 'Completed' },
   cancelled: { tone: 'neutral', label: 'Cancelled' },
+  pending: { tone: 'info', label: 'Pending' },
+  accepted: { tone: 'success', label: 'Accepted' },
 };
 
 export const StatusBadge = ({ status, label }: { status: string; label?: string }) => {

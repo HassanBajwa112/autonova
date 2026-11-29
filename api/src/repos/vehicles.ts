@@ -37,6 +37,8 @@ export interface Vehicle {
   vehicleClass: VehicleClass;
   isVerified: boolean;
   ownerName: string | null;
+  /** Private to AutoNova: the contract stores only a hash. Null for vehicles registered without an application. */
+  chassisNumber: string | null;
   color: string | null;
   fuelType: string | null;
   archived: boolean;
@@ -69,7 +71,7 @@ const toVehicle = ({ engineCc, taxPayments, history, ...rest }: Row): Vehicle =>
 /** A vehicle with its tax payments (and optionally its history) folded in as JSON. */
 const SELECT = (withHistory = false) => sql`
   select v.id, v.token_id, v.inspection_id, v.application_id, v.plate, v.owner_wallet, v.make, v.model, v.model_year, v.engine_cc,
-         v.vehicle_class, v.is_verified, v.owner_name, v.color, v.fuel_type, v.archived, v.status, v.status_reason,
+         v.vehicle_class, v.is_verified, v.owner_name, v.chassis_number, v.color, v.fuel_type, v.archived, v.status, v.status_reason,
          v.registered_year, v.registered_at, v.registration_tx_hash, v.registration_fee_wei, v.metadata_uri, v.created_at,
          coalesce((select json_agg(json_build_object('year', p.year, 'amountPkr', p.amount_pkr, 'amountWei', p.amount_wei,
                                                      'payer', p.payer, 'txHash', p.tx_hash, 'paidAt', p.paid_at) order by p.year)
@@ -90,6 +92,11 @@ export const findVehicle = async (tokenId: number, opts: { withHistory?: boolean
 
 export const findVehicleByPlate = async (plate: string): Promise<Vehicle | undefined> => {
   const [row] = await sql<Row[]>`${SELECT()} where v.plate = ${plate}`;
+  return row && toVehicle(row);
+};
+
+export const findVehicleByChassis = async (chassisNumber: string): Promise<Vehicle | undefined> => {
+  const [row] = await sql<Row[]>`${SELECT()} where v.chassis_number = ${chassisNumber} and not v.archived order by v.registered_at desc limit 1`;
   return row && toVehicle(row);
 };
 
@@ -135,6 +142,7 @@ export interface NewVehicle {
   plate: string;
   ownerWallet: string;
   ownerName?: string;
+  chassisNumber?: string;
   make: string;
   model: string;
   modelYear: number;

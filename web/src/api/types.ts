@@ -82,6 +82,7 @@ export interface Vehicle {
   registeredYear: number;
   registeredAt: string;
   registrationTxHash: string;
+  chassisNumber?: string | null;
   metadataUri: string | null;
   registrationNumber?: string;
   isVerified?: boolean;
@@ -289,4 +290,52 @@ export interface CatalogRecord {
   vehicleClass: string;
   basePrice?: number;
   taxRate?: number;
+}
+
+export type TransferRequestStatus = 'pending' | 'accepted' | 'rejected' | 'cancelled';
+
+interface TransferRequestBase {
+  id: string;
+  tokenId: number;
+  plate: string;
+  make: string;
+  model: string;
+  modelYear: number;
+  status: TransferRequestStatus;
+  message: string | null;
+  decisionNote: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+/** A buyer's request to me, as the owner. */
+export interface IncomingTransferRequest extends TransferRequestBase {
+  chassisNumber: string | null;
+  buyer: { name: string; cnic: string; wallet: string };
+}
+
+/** A request I made, as the buyer. */
+export interface OutgoingTransferRequest extends TransferRequestBase {
+  owner: { name: string | null; wallet: string };
+}
+
+export type LookupState = 'yours' | 'unavailable' | 'in_transfer' | 'requested' | 'available';
+
+export interface ChassisLookup {
+  state: LookupState;
+  reason?: string;
+  requestId?: string;
+  vehicle: {
+    tokenId: number;
+    plate: string;
+    make: string;
+    model: string;
+    modelYear: number;
+    vehicleClass: VehicleClass;
+    color: string | null;
+    chassisNumber: string;
+    registeredYear: number;
+    status: 'Active' | 'Suspended' | 'None';
+    ownerName: string | null;
+  };
 }

@@ -347,7 +347,7 @@ export const VehicleDetail = () => {
       <PageHeader
         back={{ to: '/vehicles', label: 'Vehicles' }}
         title={`${vehicle.make} ${vehicle.model}`}
-        description={`${vehicle.modelYear}, ${vehicle.engineCC.toLocaleString()} cc, ${vehicle.vehicleClass}`}
+        description={`${vehicle.modelYear}, ${vehicle.engineCC.toLocaleString()} cc, ${vehicle.vehicleClass}${vehicle.chassisNumber ? `. Chassis ${vehicle.chassisNumber}` : ''}`}
         action={<StatusBadge status={vehicle.status} />}
       />
 
@@ -421,6 +421,7 @@ export const VehicleDetail = () => {
               <Details
                 items={[
                   ['Plate', <Plate key="p" plate={vehicle.plate} />],
+                  ['Chassis no.', vehicle.chassisNumber ? <span key="ch" className="font-mono break-all">{vehicle.chassisNumber}</span> : '-'],
                   ['Registered', formatDate(vehicle.registeredAt)],
                   ['Colour', vehicle.color ?? '-'],
                   ['Fuel', vehicle.fuelType ?? '-'],

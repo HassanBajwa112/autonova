@@ -9,9 +9,10 @@ import { closeOwnership, openOwnership } from '../repos/ownership.ts';
 import { countTransferRequests, countWalletActivity, insertTransactionOnce, recentFeatures, setFraudScore } from '../repos/transactions.ts';
 import { advanceTransfer, createTransfer, latestTransfer, transferRequestExists } from '../repos/transfers.ts';
 import { markWalletVerified, usersByWallets } from '../repos/users.ts';
+import { acceptRequestsFor, cancelOpenRequestsFor } from '../repos/transferRequests.ts';
 import { addHistory, addTaxPayment, createVehicle, findVehicle, updateVehicle, vehicleExists, type HistoryKind } from '../repos/vehicles.ts';
 import type { FraudService } from '../fraud/service.ts';
-import { notifyAdmins, notifyWallets } from '../modules/notifications/service.ts';
+import { notifyAdmins, notifyUser, notifyWallets } from '../modules/notifications/service.ts';
 import type { ChainService } from './service.ts';
 
 /** A decoded contract event, as viem's getContractEvents returns it (only the fields we use). */
@@ -216,6 +217,7 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
           plate: String(args.plate),
           ownerWallet: owner,
           ownerName: ownerUser?.fullName,
+          chassisNumber: app?.vehicle.chassisNumber,
           make: onChain.make,
           model: onChain.model,
           modelYear: onChain.modelYear,
@@ -289,6 +291,16 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
           requestedAt: ctx.at,
         });
       }
+      // A buyer who asked for this vehicle: the owner's transaction is the answer "yes".
+      for (const accepted of await acceptRequestsFor(tokenId, to)) {
+        await notifyUser(accepted.buyerId, {
+          kind: 'transfer_request_accepted',
+          title: `The owner of ${vehicle?.plate ?? `#${tokenId}`} accepted your request`,
+          body: 'An officer reviews it next. Then you pay the transfer fee to complete it.',
+          link: '/transfers',
+          dedupeKey: `treq-accepted:${accepted.id}`,
+        });
+      }
       await afterEvent(event, ctx, { kind: 'transfer_requested', tokenId, plate: vehicle?.plate, actor: from, counterparty: to, from, to });
       await notifyWallets([from], { kind: 'transfer_requested', title: `Transfer of ${vehicle?.plate ?? `#${tokenId}`} requested`, body: 'An officer will review it, then the buyer completes it.', link: '/transfers', dedupeKey: `trf-req-s:${event.transactionHash}` });
       await notifyWallets([to], { kind: 'transfer_requested', title: `${vehicle?.plate ?? 'A vehicle'} is being transferred to you`, body: 'You will be asked to pay the transfer fee once an officer approves it.', link: '/transfers', dedupeKey: `trf-req-b:${event.transactionHash}` });
@@ -331,6 +343,7 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
       }
       // Close the seller's period of ownership and open the buyer's (ER diagram: OwnershipHistory).
       await closeOwnership(tokenId, from, ctx.at, event.transactionHash);
+      await cancelOpenRequestsFor(tokenId); // anyone else who asked for it: too late
       const vehicle = await findVehicle(tokenId);
       await openOwnership({ tokenId, plate: vehicle?.plate ?? transfer?.plate ?? `#${tokenId}`, ownerWallet: to, ownerId: buyer?.id, ownerName: buyer?.fullName, startDate: ctx.at, startTxHash: event.transactionHash });
       await afterEvent(event, ctx, { kind: 'transfer_completed', tokenId, plate: vehicle?.plate, actor: to, counterparty: from, from, to, amountWei: String(args.feeWei), amountPkr: fees?.transferFeePkr });

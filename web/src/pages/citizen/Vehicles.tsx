@@ -38,6 +38,11 @@ export const Vehicles = () => {
                   <p className="text-sm text-ink-3">
                     {v.modelYear}, {v.engineCC.toLocaleString()} cc, {v.vehicleClass}
                   </p>
+                  {v.chassisNumber && (
+                    <p className="mt-1 text-sm text-ink-3">
+                      Chassis <span className="font-mono text-ink-2">{v.chassisNumber}</span>
+                    </p>
+                  )}
                   <div className="mt-4 flex flex-wrap gap-2">
                     {v.taxPaidThisYear ? <Badge tone="success">{data?.currentYear} tax paid</Badge> : <Badge tone="warning">{data?.currentYear} tax due</Badge>}
                     {v.pendingTransfer && <Badge tone="info">Transfer {v.pendingTransfer.state === 'approved' ? 'approved' : 'pending'}</Badge>}

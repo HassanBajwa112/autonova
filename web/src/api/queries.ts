@@ -13,6 +13,8 @@ import type {
   TaxPayment,
   TaxPaymentRow,
   Transfer,
+  IncomingTransferRequest,
+  OutgoingTransferRequest,
   TxRecord,
   User,
   Vehicle,
@@ -28,6 +30,7 @@ export const keys = {
   vehicle: (tokenId: number) => ['vehicles', tokenId] as const,
   vehicleTax: (tokenId: number) => ['vehicles', tokenId, 'tax'] as const,
   myTransfers: ['transfers', 'mine'] as const,
+  myTransferRequests: ['transfers', 'requests'] as const,
   calendar: ['appointments', 'calendar'] as const,
   slots: (date: string) => ['appointments', 'slots', date] as const,
   queue: (status?: string, q?: string) => ['staff', 'applications', status ?? 'all', q ?? ''] as const,
@@ -107,6 +110,12 @@ export const useApplicationQueue = (status?: string, q?: string) =>
       if (q) params.set('q', q);
       return (await api.get<{ applications: Application[] }>(`/applications?${params}`)).applications;
     },
+  });
+
+export const useMyTransferRequests = () =>
+  useQuery({
+    queryKey: keys.myTransferRequests,
+    queryFn: () => api.get<{ incoming: IncomingTransferRequest[]; outgoing: OutgoingTransferRequest[] }>('/transfer-requests/mine'),
   });
 
 export const useTransferQueue = (state?: string) =>

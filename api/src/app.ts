@@ -14,6 +14,7 @@ import { appointmentsRouter } from './modules/appointments/routes.ts';
 import { applicationsRouter } from './modules/applications/routes.ts';
 import { vehiclesRouter } from './modules/vehicles/routes.ts';
 import { transfersRouter } from './modules/transfers/routes.ts';
+import { transferRequestsRouter } from './modules/transferRequests/routes.ts';
 import { adminRouter } from './modules/admin/routes.ts';
 import { healthRouter, publicRouter } from './modules/public/routes.ts';
 import { certificatesRouter } from './modules/certificates/routes.ts';
@@ -83,6 +84,7 @@ export const createApp = (deps: AppDeps, indexerStatus: () => IndexerStatus) => 
   app.use('/api/applications', applicationsRouter(deps));
   app.use('/api/vehicles', vehiclesRouter(deps));
   app.use('/api/transfers', transfersRouter(deps));
+  app.use('/api/transfer-requests', transferRequestsRouter(deps));
   app.use('/api/admin', adminRouter(deps, indexerStatus));
   app.use('/api/certificates', certificatesRouter(deps));
   app.use('/api/chat', chatRouter(deps));

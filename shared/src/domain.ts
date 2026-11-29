@@ -170,6 +170,9 @@ export const NOTIFICATION_KINDS = [
   'transfer_cancelled',
   'vehicle_status',
   'fraud_alert',
+  'transfer_request_received',
+  'transfer_request_accepted',
+  'transfer_request_rejected',
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
