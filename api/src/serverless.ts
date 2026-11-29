@@ -38,9 +38,9 @@ let lastActivity = 0;
 
 const boot = async (): Promise<Booted> => {
   const config = loadConfig();
-  // Few connections per instance (Supabase's pooler multiplexes them, and many instances may run at once),
-  // and one query at a time on each: the transaction pooler hangs when queries are pipelined.
-  connectDb(config.databaseUrl, { max: 2, maxPipeline: 1 });
+  // One connection per instance with one query at a time (Supabase's pooler multiplexes the instances, and
+  // hangs when a second connection opens or queries are pipelined while another is busy).
+  connectDb(config.databaseUrl, { max: 1, maxPipeline: 1 });
   const chain = createChainService(config);
   const certificates = createCertificateService(config, chain);
   const deps = {
