@@ -44,6 +44,16 @@ After changing a variable, redeploy (Deployments > Redeploy) so the function pic
 
 Sign in at `/staff/sign-in` with the email and password stored in `api/.env.production` (git-ignored). The Supabase `users` table holds only the password hash. Create more staff from the console's Users page.
 
+## Database connection rules on Vercel (hard-won)
+
+The hosted function talks to Supabase through its *transaction pooler*. Three rules, all set in `api/src/serverless.ts`:
+
+- **One connection, one query at a time** (`max: 1`, `maxPipeline: 0`). If a second query is sent behind the first on the same connection, the pooler never answers and the request hangs until Vercel's 30-second limit. (`maxPipeline: 1` is *not* enough: postgres.js still sends one extra.)
+- **No background work after the response.** A function is frozen once it answers, so on-demand indexing finishes (within an 8-second budget) before the response is sent.
+- **Fresh pool after idle**, but only when no other request is running in the instance (instances serve several requests at once).
+
+If requests ever start timing out again, set `DB_DEBUG` to `1` in the Vercel project, redeploy, and read the runtime logs: every statement is logged as it is sent, so the last one logged is the one stuck. Set it back to `0` afterwards.
+
 ## Limits to know about
 
 - Free Sepolia RPCs rate-limit; heavy use may need a keyed provider (Alchemy, Infura) in `RPC_URL` and `VITE_RPC_URL`.
