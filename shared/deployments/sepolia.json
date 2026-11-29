@@ -1,0 +1,13 @@
+{
+  "network": "sepolia",
+  "chainId": 11155111,
+  "rpcUrl": "https://ethereum-sepolia-rpc.publicnode.com",
+  "contracts": {
+    "TaxTronRegistry": {
+      "address": "0x8e14433430f5b9e0b4c19a8c9cc0e0f8128dbc95",
+      "deployBlock": 12239008,
+      "transactionHash": "0x9b01cd1bdece1c56a8d0ee66d5edfa7db971251380c2e6c5869e1d8f826fa708"
+    }
+  },
+  "deployedAt": "2026-11-29T20:21:49.709Z"
+}

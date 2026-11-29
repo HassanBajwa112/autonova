@@ -29,6 +29,11 @@ Optional: `ANTHROPIC_API_KEY` (assistant chat), `PINATA_JWT` (certificates on IP
 
 After changing a variable, redeploy (Deployments > Redeploy) so the function picks it up.
 
+## Current deployment
+
+- Contract `TaxTronRegistry` on Sepolia: `0x8E14433430f5B9E0B4C19A8c9Cc0E0F8128dbC95`, deployed in block 12239008 (`shared/deployments/sepolia.json`).
+- Admin, inspector, treasury and registrar: the throwaway wallet `0x75C1fcb2d96eb5fF6a80230AbAe459b0b852dbEB`.
+
 ## Deploying the contract to Sepolia
 
 1. A throwaway admin wallet lives in `contracts/.env.sepolia` (git-ignored). It is the contract's admin, inspector, treasury and registrar. Fund its address with free Sepolia ETH from a faucet.
