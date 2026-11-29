@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
-  "buildCommand": "cd .. && node scripts/bundle-api.mjs && npm run build -w web",
+  "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
     {
@@ -41,7 +41,6 @@
       ]
     }
   ],
-  "installCommand": "cd .. && npm ci --workspace=web --workspace=api --include-workspace-root",
   "functions": {
     "api/index.js": {
       "maxDuration": 30

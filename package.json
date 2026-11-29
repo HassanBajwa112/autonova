@@ -18,6 +18,7 @@
     "contracts:test": "npm test -w contracts",
     "chain": "npm run chain -w contracts",
     "deploy:local": "npm run deploy:local -w contracts",
+    "bundle:api": "node scripts/bundle-api.mjs",
     "api:dev": "npm run dev -w api",
     "api:test": "npm test -w api",
     "api:seed": "npm run seed -w api",

@@ -4,7 +4,7 @@ AutoNova runs on three hosted pieces, all free tier:
 
 | Piece | Where | Notes |
 |---|---|---|
-| Web app and API | **Vercel** (project `autonova`) | The API is one serverless function, `web/api/index.js`, built from `api/src/serverless.ts` by `scripts/bundle-api.mjs` at deploy time. `web/vercel.json` rewrites `/api/*` to it and everything else to the single-page app |
+| Web app and API | **Vercel** (project `autonova`) | The API is one serverless function, `web/api/index.js`, bundled from `api/src/serverless.ts` by `npm run bundle:api`. The bundle is committed because Vercel needs the file to exist before its build starts: **rebuild and commit it after changing anything under `api/` or `shared/`**. `web/vercel.json` rewrites `/api/*` to it and everything else to the single-page app |
 | Database | **Supabase** (project `autonova`) | See `docs/DATABASE.md` |
 | Blockchain | **Sepolia** testnet | The contract is deployed with `npm run deploy:sepolia -w contracts` |
 
