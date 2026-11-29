@@ -54,6 +54,18 @@ The hosted function talks to Supabase through its *transaction pooler*. Three ru
 
 If requests ever start timing out again, set `DB_DEBUG` to `1` in the Vercel project, redeploy, and read the runtime logs: every statement is logged as it is sent, so the last one logged is the one stuck. Set it back to `0` afterwards.
 
+## Demo data (five registered cars)
+
+Three Sepolia wallets are used for demos: the admin (also the contract's inspector and treasury) and two customers. Their keys live in the git-ignored `contracts/.env.sepolia` and `api/.env.demo`. From the project folder:
+
+```bash
+bash scripts/demo-show-accounts.sh   # prints the three accounts and the keys to import into MetaMask
+bash scripts/demo-fund-sepolia.sh    # sends test ETH from the admin wallet to the two customers
+bash scripts/demo-seed-sepolia.sh    # applies, approves on-chain and pays for five cars (3 + 2); safe to re-run
+```
+
+`api/scripts/demo-seed.ts` does the work through the real API and contract, exactly as the web app does, so it is also a end-to-end check of the hosted system. Run it against a local stack by giving it local keys (see its header).
+
 ## Limits to know about
 
 - Free Sepolia RPCs rate-limit; heavy use may need a keyed provider (Alchemy, Infura) in `RPC_URL` and `VITE_RPC_URL`.
