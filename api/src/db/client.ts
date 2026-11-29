@@ -12,7 +12,10 @@ let lastOptions: ConnectOptions = {};
 export interface ConnectOptions {
   /** Connections in the pool. */
   max?: number;
-  /** Queries sent on one connection before the previous answer arrives. 1 for poolers that cannot pipeline (Supabase). */
+  /**
+   * Extra queries sent on a connection before the previous answer arrives. 0 for poolers that cannot pipeline
+   * (Supabase): with 1, postgres.js still sends a second query right behind the first, and the pooler hangs.
+   */
   maxPipeline?: number;
 }
 

@@ -42,7 +42,7 @@ const boot = async (): Promise<Booted> => {
   const config = loadConfig();
   // One connection per instance with one query at a time (Supabase's pooler multiplexes the instances, and
   // hangs when a second connection opens or queries are pipelined while another is busy).
-  connectDb(config.databaseUrl, { max: 1, maxPipeline: 1 });
+  connectDb(config.databaseUrl, { max: 1, maxPipeline: 0 });
   const chain = createChainService(config);
   const certificates = createCertificateService(config, chain);
   const deps = {
