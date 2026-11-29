@@ -81,21 +81,19 @@ export const deleteCatalogVehicle = async (chassisNumber: string): Promise<boole
   return result.count > 0;
 };
 
-/** Insert or refresh many records at once. Returns how many were new and how many were updated. */
+/** Insert or refresh many records. Returns how many were new and how many were updated. (No transaction: see createVehicle.) */
 export const upsertCatalogVehicles = async (rows: CatalogInput[]): Promise<{ inserted: number; updated: number }> => {
   let inserted = 0;
   let updated = 0;
-  await sql.begin(async (tx) => {
-    for (const input of rows) {
-      const row = toRow({ fuelType: 'Petrol', ...input });
-      const keys = Object.keys(row);
-      const [result] = await tx<{ inserted: boolean }[]>`
-        insert into catalog_vehicles ${fields(row, ...keys)}
-        on conflict (chassis_number) do update set ${fields(row, ...keys.filter((k) => k !== 'chassisNumber'))}
-        returning (xmax = 0) as inserted`;
-      if (result!.inserted) inserted += 1;
-      else updated += 1;
-    }
-  });
+  for (const input of rows) {
+    const row = toRow({ fuelType: 'Petrol', ...input });
+    const keys = Object.keys(row);
+    const [result] = await sql<{ inserted: boolean }[]>`
+      insert into catalog_vehicles ${fields(row, ...keys)}
+      on conflict (chassis_number) do update set ${fields(row, ...keys.filter((k) => k !== 'chassisNumber'))}
+      returning (xmax = 0) as inserted`;
+    if (result!.inserted) inserted += 1;
+    else updated += 1;
+  }
   return { inserted, updated };
 };

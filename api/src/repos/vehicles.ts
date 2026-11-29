@@ -149,16 +149,22 @@ export interface NewVehicle {
   blockNumber: number;
 }
 
-/** Insert the vehicle and its first history entry together. */
+/**
+ * Insert the vehicle and its first history entry in one statement (so both exist or neither does) without
+ * a transaction: the hosted database pooler runs one query at a time per connection, and postgres.js
+ * transactions cannot run in that mode. Replaying the same registration changes nothing.
+ */
 export const createVehicle = async (input: NewVehicle) => {
   const { blockNumber, engineCC, ...rest } = input;
-  await sql.begin(async (tx) => {
-    const row = { ...rest, engineCc: engineCC, inspectionId: input.inspectionId.toLowerCase(), ownerWallet: input.ownerWallet.toLowerCase() };
-    const [created] = await tx<{ id: string }[]>`insert into vehicles ${fields(row)} returning id`;
-    await tx`
-      insert into vehicle_history (vehicle_id, kind, to_wallet, tx_hash, block_number, at)
-      values (${created!.id}, 'registered', ${input.ownerWallet.toLowerCase()}, ${input.registrationTxHash}, ${blockNumber}, ${input.registeredAt})`;
-  });
+  const row = { ...rest, engineCc: engineCC, inspectionId: input.inspectionId.toLowerCase(), ownerWallet: input.ownerWallet.toLowerCase() };
+  await sql`
+    with created as (
+      insert into vehicles ${fields(row)}
+      on conflict (token_id) do nothing
+      returning id
+    )
+    insert into vehicle_history (vehicle_id, kind, to_wallet, tx_hash, block_number, at)
+    select id, 'registered', ${input.ownerWallet.toLowerCase()}, ${input.registrationTxHash}, ${blockNumber}, ${input.registeredAt}::timestamptz from created`;
 };
 
 export type VehiclePatch = Partial<{
