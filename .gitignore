@@ -1,0 +1,31 @@
+# Secrets: never commit real values. Copy the matching .env.example instead.
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# Foundry
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+
+# Local chain state (Anvil)
+.chain/
+
+# Generated per deploy (ABIs and addresses for the local chain)
+shared/deployments/local.json
+
+# Playwright
+e2e/test-results/
+e2e/playwright-report/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.log

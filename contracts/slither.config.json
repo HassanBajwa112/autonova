@@ -1,0 +1,7 @@
+{
+  "filter_paths": "lib|node_modules|test|script",
+  "exclude_informational": true,
+  "exclude_optimization": true,
+  "detectors_to_exclude": "timestamp",
+  "_comment": "timestamp: tax is charged per calendar year, so comparing against the current year is the intended behaviour. A block producer can skew block.timestamp by seconds, which only matters within seconds of 1 January and cannot move a payment into a different year in any useful way."
+}

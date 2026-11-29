@@ -1,0 +1,13 @@
+{
+  "name": "@taxtron/shared",
+  "private": true,
+  "version": "1.0.0",
+  "description": "ABI, domain rules and types shared by the TaxTron API and web app",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "viem": "^2.58.0"
+  }
+}

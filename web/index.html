@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="AutoNova: smart vehicles, smart ownership. Register your vehicle, pay annual tax and transfer ownership, recorded on the blockchain." />
+    <meta name="theme-color" content="#0b5d3b" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>AutoNova · Smart vehicles, smart ownership</title>
+    <script>
+      // Apply the saved theme before first paint to avoid a flash of the wrong colours.
+      try {
+        const saved = localStorage.getItem('taxtron-theme');
+        const dark = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      } catch {
+        document.documentElement.dataset.theme = 'light';
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

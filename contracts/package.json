@@ -1,0 +1,20 @@
+{
+  "name": "@taxtron/contracts",
+  "private": true,
+  "version": "1.0.0",
+  "description": "TaxTron smart contracts (Foundry)",
+  "scripts": {
+    "build": "forge build",
+    "test": "forge test",
+    "coverage": "forge coverage --report summary --ir-minimum",
+    "fmt": "forge fmt",
+    "chain": "mkdir -p ../.chain && anvil --port 8545 --chain-id 31337 --mnemonic \"myth like bonus scare over problem client lizard pioneer submit female collect\" --state ../.chain/state.json",
+    "deploy:local": "forge script script/Deploy.s.sol --rpc-url http://127.0.0.1:8545 --broadcast && node scripts/export-deployment.mjs"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "5.6.1"
+  },
+  "devDependencies": {
+    "forge-std": "github:foundry-rs/forge-std#v1.17.0"
+  }
+}

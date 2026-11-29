@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'revamp/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: 22
+
+jobs:
+  contracts:
+    name: Contracts (tests, coverage, Slither)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - run: npm ci
+      - name: Build (fails if the contract exceeds the 24 KB size limit)
+        working-directory: contracts
+        run: forge build --sizes
+      - name: Test
+        working-directory: contracts
+        run: forge test -vv
+      - name: Coverage
+        working-directory: contracts
+        run: forge coverage --report summary --ir-minimum
+      - name: Slither static analysis
+        working-directory: contracts
+        run: |
+          pipx install slither-analyzer
+          slither . --fail-low
+
+  api:
+    name: API (typecheck, tests)
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:8.0
+        ports: ['27017:27017']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck -w api
+      - run: npm test -w api
+        env:
+          TEST_MONGO_URI: mongodb://127.0.0.1:27017/taxtron_ci
+
+  fraud:
+    name: Fraud-detection service (Python tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Unit tests
+        working-directory: fraud-service
+        run: python -m unittest -v
+
+  web:
+    name: Web (typecheck, tests, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck -w web
+      - run: npm test -w web
+      - run: npm run build -w web
+
+  e2e:
+    name: End-to-end (Playwright, accessibility)
+    needs: [contracts, api, web, fraud]
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:8.0
+        ports: ['27017:27017']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+        working-directory: e2e
+      - name: Start the stack (same command as local development)
+        run: |
+          npm run dev > dev.log 2>&1 &
+          for i in $(seq 1 120); do
+            if grep -q "AutoNova is running" dev.log; then exit 0; fi
+            if ! kill -0 $! 2>/dev/null; then cat dev.log; exit 1; fi
+            sleep 2
+          done
+          cat dev.log; exit 1
+      - run: npm run e2e
+        env:
+          CI: 'true'
+      - name: Stack log
+        if: failure()
+        run: cat dev.log
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-report
+          path: e2e/playwright-report
+          retention-days: 7
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm audit --audit-level=high
