@@ -45,5 +45,8 @@
     "api/index.js": {
       "maxDuration": 30
     }
-  }
+  },
+  "regions": [
+    "bom1"
+  ]
 }

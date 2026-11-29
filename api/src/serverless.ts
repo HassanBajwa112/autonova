@@ -35,6 +35,8 @@ let booted: Promise<Booted> | undefined;
 let lastSyncStarted = 0;
 let lastReminders = 0;
 let lastActivity = 0;
+/** Requests being handled right now in this instance (a function instance can serve several at once). */
+let inflight = 0;
 
 const boot = async (): Promise<Booted> => {
   const config = loadConfig();
@@ -100,9 +102,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   try {
     booted ??= boot();
     const ready = await booted;
-    // The function may have been frozen since the last request: do not trust the old connection.
-    if (lastActivity && Date.now() - lastActivity > IDLE_RESET_MS) await resetDb();
+    // The function may have been frozen since the last request: do not trust the old connection. Only
+    // replace the pool when this is the only request in flight, or it would cut off the others.
+    inflight += 1;
+    if (inflight === 1 && lastActivity && Date.now() - lastActivity > IDLE_RESET_MS) await resetDb();
     res.once('close', () => {
+      inflight -= 1;
       lastActivity = Date.now();
     });
     restoreUrl(req);

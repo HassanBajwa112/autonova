@@ -49,7 +49,8 @@ export const resetDb = async () => {
   if (!current) return;
   const old = current;
   connectDb(lastUrl, lastOptions);
-  await old.end({ timeout: 0 }).catch(() => undefined);
+  // Let anything still running on the old pool finish (callers only reset when nothing should be).
+  void old.end({ timeout: 5 }).catch(() => undefined);
 };
 
 const pool = (): Sql => {
