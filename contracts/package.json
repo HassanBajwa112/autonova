@@ -9,6 +9,7 @@
     "coverage": "forge coverage --report summary --ir-minimum",
     "fmt": "forge fmt",
     "chain": "mkdir -p ../.chain && anvil --port 8545 --chain-id 31337 --mnemonic \"myth like bonus scare over problem client lizard pioneer submit female collect\" --state ../.chain/state.json",
+    "deploy:sepolia": "set -a && . ./.env.sepolia && set +a && forge script script/Deploy.s.sol --rpc-url \"$SEPOLIA_RPC_URL\" --broadcast && CHAIN_ID=11155111 NETWORK=sepolia RPC_URL=\"$SEPOLIA_RPC_URL\" node scripts/export-deployment.mjs",
     "deploy:local": "forge script script/Deploy.s.sol --rpc-url http://127.0.0.1:8545 --broadcast && node scripts/export-deployment.mjs"
   },
   "dependencies": {

@@ -19,13 +19,13 @@ import { validate } from '../../lib/validate.ts';
 import { conflict, notFound } from '../../lib/errors.ts';
 import { hashPassword } from '../../lib/password.ts';
 import { requireRole } from '../../auth/session.ts';
-import { Application } from '../../models/Application.ts';
-import { CatalogVehicle } from '../../models/CatalogVehicle.ts';
-import { Transfer } from '../../models/Transfer.ts';
-import { User, toSelf } from '../../models/User.ts';
-import { Vehicle } from '../../models/Vehicle.ts';
-import { FraudAlert } from '../../models/FraudAlert.ts';
-import { Transaction } from '../../models/Transaction.ts';
+import { applicationCountsByStatus } from '../../repos/applications.ts';
+import { catalogVehicleExists, createCatalogVehicle, deleteCatalogVehicle, searchCatalog, updateCatalogVehicle, upsertCatalogVehicles, type CatalogInput } from '../../repos/catalog.ts';
+import { countOpenFraudAlerts, fraudAlertCounts, listFraudAlerts, reviewFraudAlert } from '../../repos/fraud.ts';
+import { countActiveTransfers } from '../../repos/transfers.ts';
+import { recentTransactions, searchTransactions } from '../../repos/transactions.ts';
+import { countCitizens, createUser, findUserClash, listUsers, toSelf, updateUserFlags } from '../../repos/users.ts';
+import { countActiveVehicles, countVehicles, listActiveVehicles, listTaxPayments, taxCollected } from '../../repos/vehicles.ts';
 import { todayInPakistan } from '../appointments/slots.ts';
 import { serializeTransaction } from '../history/routes.ts';
 import type { IndexerStatus } from '../../chain/indexer.ts';
@@ -46,7 +46,6 @@ const CatalogRow = z.object({
   taxRate: z.coerce.number().min(0).max(100).optional(),
 });
 
-const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const csvCell = (value: unknown) => {
   const text = value === undefined || value === null ? '' : String(value);
   // Prefix formula-looking cells so spreadsheets don't execute them (CSV injection).
@@ -67,31 +66,27 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
   router.get('/stats', async (_req, res) => {
     const year = deps.chain.isConfigured() ? await deps.chain.currentYear() : new Date().getUTCFullYear();
     const [byStatus, vehicles, activeTransfers, taxThisYear, citizens, openFraud, activeVehicles, recent] = await Promise.all([
-      Application.aggregate<{ _id: string; count: number }>([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
-      Vehicle.countDocuments(),
-      Transfer.countDocuments({ state: { $in: ['requested', 'approved'] } }),
-      Vehicle.aggregate<{ total: number; count: number }>([
-        { $unwind: '$taxPayments' },
-        { $match: { 'taxPayments.year': year } },
-        { $group: { _id: null, total: { $sum: '$taxPayments.amountPkr' }, count: { $sum: 1 } } },
-      ]),
-      User.countDocuments({ role: 'citizen' }),
-      FraudAlert.countDocuments({ status: 'open' }),
-      Vehicle.countDocuments({ status: 'Active', archived: { $ne: true } }),
-      Transaction.find().sort({ at: -1 }).limit(6),
+      applicationCountsByStatus(),
+      countVehicles(),
+      countActiveTransfers(),
+      taxCollected(year),
+      countCitizens(),
+      countOpenFraudAlerts(),
+      countActiveVehicles(),
+      recentTransactions(6),
     ]);
-    const paidThisYear = taxThisYear[0]?.count ?? 0;
+    const paidThisYear = taxThisYear.count;
     res.json({
       openFraudAlerts: openFraud,
       compliancePercent: activeVehicles ? Math.round((paidThisYear / activeVehicles) * 100) : 100,
       recentTransactions: recent.map(serializeTransaction),
       year,
-      applications: Object.fromEntries(byStatus.map((s) => [s._id, s.count])),
+      applications: byStatus,
       vehicles,
       citizens,
       activeTransfers,
-      taxCollectedPkr: taxThisYear[0]?.total ?? 0,
-      taxPaymentsThisYear: taxThisYear[0]?.count ?? 0,
+      taxCollectedPkr: taxThisYear.total,
+      taxPaymentsThisYear: taxThisYear.count,
       indexer: indexerStatus(),
     });
   });
@@ -104,13 +99,7 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
     validate({ query: z.object({ role: z.enum(['citizen', 'inspector', 'admin']).optional(), q: z.string().max(50).optional() }) }),
     async (req, res) => {
       const { role, q } = req.valid.query as { role?: string; q?: string };
-      const filter: Record<string, unknown> = {};
-      if (role) filter.role = role;
-      if (q) {
-        const pattern = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-        filter.$or = [{ fullName: pattern }, { email: pattern }, { cnic: pattern }, { walletAddress: pattern }];
-      }
-      const users = await User.find(filter).sort({ createdAt: -1 }).limit(200);
+      const users = await listUsers({ role, q });
       res.json({ users: users.map((u) => ({ ...toSelf(u), isActive: u.isActive, lastLoginAt: u.lastLoginAt ?? null })) });
     },
   );
@@ -134,9 +123,9 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
     }),
     async (req, res) => {
       const { password, ...profile } = req.valid.body;
-      const clash = await User.exists({ $or: [{ email: profile.email }, { cnic: profile.cnic }, { walletAddress: profile.walletAddress }] });
+      const clash = await findUserClash({ email: profile.email, cnic: profile.cnic, walletAddress: profile.walletAddress });
       if (clash) throw conflict('A user with this email, CNIC or wallet already exists.');
-      const user = await User.create({ ...profile, passwordHash: await hashPassword(password) });
+      const user = await createUser({ ...profile, passwordHash: await hashPassword(password) });
       res.status(201).json({ user: toSelf(user) });
     },
   );
@@ -145,12 +134,12 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
     '/users/:id',
     requireRole('admin'),
     validate({
-      params: z.object({ id: z.string().regex(/^[0-9a-f]{24}$/) }),
+      params: z.object({ id: z.uuid() }),
       body: z.object({ isActive: z.boolean().optional(), isVerified: z.boolean().optional() }).refine((b) => b.isActive !== undefined || b.isVerified !== undefined, 'Nothing to update.'),
     }),
     async (req, res) => {
       if (req.valid.params.id === req.user!.id && req.valid.body.isActive === false) throw conflict('You cannot deactivate your own account.');
-      const user = await User.findByIdAndUpdate(req.valid.params.id, req.valid.body, { new: true });
+      const user = await updateUserFlags(req.valid.params.id, req.valid.body);
       if (!user) throw notFound('User');
       res.json({ user: { ...toSelf(user), isActive: user.isActive, isVerified: user.isVerified } });
     },
@@ -164,7 +153,7 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
     async (req, res) => {
       const rows = req.valid.body.vehicles as unknown[];
       const errors: { row: number; message: string }[] = [];
-      const ops = [];
+      const valid: CatalogInput[] = [];
       for (const [index, raw] of rows.entries()) {
         const parsed = CatalogRow.safeParse(raw);
         if (!parsed.success) {
@@ -172,11 +161,10 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
           continue;
         }
         const row = parsed.data;
-        const doc = { ...row, vehicleClass: row.vehicleClass ?? classForBodyType(row.bodyType ?? 'car') };
-        ops.push({ updateOne: { filter: { chassisNumber: row.chassisNumber }, update: { $set: doc }, upsert: true } });
+        valid.push({ ...row, vehicleClass: row.vehicleClass ?? classForBodyType(row.bodyType ?? 'car') });
       }
-      const result = ops.length ? await CatalogVehicle.bulkWrite(ops) : { upsertedCount: 0, modifiedCount: 0 };
-      res.json({ inserted: result.upsertedCount, updated: result.modifiedCount, errors });
+      const result = valid.length ? await upsertCatalogVehicles(valid) : { inserted: 0, updated: 0 };
+      res.json({ inserted: result.inserted, updated: result.updated, errors });
     },
   );
 
@@ -197,14 +185,7 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
     }),
     async (req, res) => {
       const { kind, q, flagged, limit, skip } = req.valid.query as { kind?: string; q?: string; flagged?: string; limit: number; skip: number };
-      const filter: Record<string, unknown> = {};
-      if (kind) filter.kind = kind;
-      if (flagged) filter.fraudScore = { $gte: 0.6 };
-      if (q) {
-        const pattern = new RegExp(escapeRegex(q), 'i');
-        filter.$or = [{ plate: pattern }, { txHash: pattern }, { parties: q.toLowerCase() }];
-      }
-      const [items, total] = await Promise.all([Transaction.find(filter).sort({ at: -1 }).skip(skip).limit(limit), Transaction.countDocuments(filter)]);
+      const { items, total } = await searchTransactions({ kind, q, flagged: Boolean(flagged), limit, skip });
       res.json({ total, transactions: items.map((t) => ({ ...serializeTransaction(t), fraudScore: t.fraudScore ?? null })) });
     },
   );
@@ -225,20 +206,8 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
     }),
     async (req, res) => {
       const { year, q, limit, skip } = req.valid.query as { year?: number; q?: string; limit: number; skip: number };
-      const match: Record<string, unknown> = {};
-      if (q) match.plate = new RegExp(`^${escapeRegex(q.toUpperCase())}`);
-      const pipeline = [
-        { $match: match },
-        { $unwind: '$taxPayments' },
-        ...(year ? [{ $match: { 'taxPayments.year': year } }] : []),
-        { $sort: { 'taxPayments.paidAt': -1 as const } },
-        { $project: { _id: 0, tokenId: 1, plate: 1, ownerName: 1, vehicleClass: 1, year: '$taxPayments.year', amountPkr: '$taxPayments.amountPkr', payer: '$taxPayments.payer', txHash: '$taxPayments.txHash', paidAt: '$taxPayments.paidAt' } },
-      ];
-      const [rows, totals] = await Promise.all([
-        Vehicle.aggregate([...pipeline, { $skip: skip }, { $limit: limit }]),
-        Vehicle.aggregate([...pipeline, { $group: { _id: null, count: { $sum: 1 }, amountPkr: { $sum: '$amountPkr' } } }]),
-      ]);
-      res.json({ total: totals[0]?.count ?? 0, totalPkr: totals[0]?.amountPkr ?? 0, payments: rows });
+      const { rows, total, totalPkr } = await listTaxPayments({ year, plateQuery: q, limit, skip });
+      res.json({ total, totalPkr, payments: rows });
     },
   );
 
@@ -253,7 +222,7 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
     async (req, res) => {
       const today = todayInPakistan();
       const year = (req.valid.query as { year?: number }).year ?? Number(today.slice(0, 4));
-      const vehicles = await Vehicle.find({ registeredYear: { $lte: year }, status: 'Active', archived: { $ne: true } }).sort({ plate: 1 }).lean();
+      const vehicles = await listActiveVehicles({ registeredBy: year });
       const rows = vehicles.map((v) => {
         const payment = v.taxPayments.find((p) => p.year === year);
         return {
@@ -314,15 +283,12 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
     validate({ query: z.object({ status: z.enum(FRAUD_ALERT_STATUSES).optional(), limit: z.coerce.number().int().min(1).max(200).default(50) }) }),
     async (req, res) => {
       const { status, limit } = req.valid.query as { status?: string; limit: number };
-      const [alerts, counts] = await Promise.all([
-        FraudAlert.find(status ? { status: status as FraudAlertStatus } : {}).sort({ at: -1 }).limit(limit).populate('reviewedBy', 'fullName'),
-        FraudAlert.aggregate<{ _id: string; count: number }>([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
-      ]);
+      const [alerts, counts] = await Promise.all([listFraudAlerts({ status, limit }), fraudAlertCounts()]);
       res.json({
-        counts: Object.fromEntries(counts.map((c) => [c._id, c.count])),
+        counts,
         modelAvailable: deps.fraud.engineAvailable(),
         alerts: alerts.map((a) => ({
-          id: a.id as string,
+          id: a.id,
           kind: a.kind,
           txHash: a.txHash,
           tokenId: a.tokenId ?? null,
@@ -334,7 +300,7 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
           engine: a.engine,
           status: a.status,
           reviewNote: a.reviewNote ?? null,
-          reviewedBy: (a.reviewedBy as unknown as { fullName?: string } | null)?.fullName ?? null,
+          reviewedBy: a.reviewedByName ?? null,
           reviewedAt: a.reviewedAt ?? null,
           at: a.at,
         })),
@@ -346,17 +312,12 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
     '/fraud-alerts/:id',
     requireRole('admin'),
     validate({
-      params: z.object({ id: z.string().regex(/^[0-9a-f]{24}$/) }),
+      params: z.object({ id: z.uuid() }),
       body: z.object({ status: z.enum(['confirmed', 'dismissed']), note: z.string().trim().min(3, 'Add a short note for the record.').max(1000) }),
     }),
     async (req, res) => {
-      const alert = await FraudAlert.findById(req.valid.params.id);
-      if (!alert) throw notFound('Alert');
-      alert.status = req.valid.body.status;
-      alert.reviewNote = req.valid.body.note;
-      alert.reviewedBy = req.user!._id;
-      alert.reviewedAt = new Date();
-      await alert.save();
+      const found = await reviewFraudAlert(req.valid.params.id, { status: req.valid.body.status, note: req.valid.body.note, reviewedBy: req.user!.id });
+      if (!found) throw notFound('Alert');
       res.json({ ok: true });
     },
   );
@@ -369,16 +330,15 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
     validate({ query: z.object({ q: z.string().trim().max(40).optional(), limit: z.coerce.number().int().min(1).max(200).default(50), skip: z.coerce.number().int().min(0).default(0) }) }),
     async (req, res) => {
       const { q, limit, skip } = req.valid.query as { q?: string; limit: number; skip: number };
-      const filter = q ? { $or: [{ chassisNumber: new RegExp(escapeRegex(q), 'i') }, { make: new RegExp(escapeRegex(q), 'i') }, { model: new RegExp(escapeRegex(q), 'i') }] } : {};
-      const [vehicles, total] = await Promise.all([CatalogVehicle.find(filter).sort({ make: 1, model: 1 }).skip(skip).limit(limit).lean(), CatalogVehicle.countDocuments(filter)]);
+      const { vehicles, total } = await searchCatalog({ q, limit, skip });
       res.json({ total, vehicles });
     },
   );
 
   router.post('/catalog/vehicle', requireRole('admin'), validate({ body: CatalogRow }), async (req, res) => {
     const row = req.valid.body as z.infer<typeof CatalogRow>;
-    if (await CatalogVehicle.exists({ chassisNumber: row.chassisNumber })) throw conflict('A catalog record with this chassis number already exists.');
-    const vehicle = await CatalogVehicle.create({ ...row, vehicleClass: row.vehicleClass ?? classForBodyType(row.bodyType ?? 'car') });
+    if (await catalogVehicleExists(row.chassisNumber)) throw conflict('A catalog record with this chassis number already exists.');
+    const vehicle = await createCatalogVehicle({ ...row, vehicleClass: row.vehicleClass ?? classForBodyType(row.bodyType ?? 'car') });
     res.status(201).json({ vehicle });
   });
 
@@ -387,15 +347,14 @@ export const adminRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) =
     requireRole('admin'),
     validate({ params: z.object({ chassisNumber: z.string().min(5).max(30).transform(normalizeSerial) }), body: CatalogRow.omit({ chassisNumber: true }).partial() }),
     async (req, res) => {
-      const vehicle = await CatalogVehicle.findOneAndUpdate({ chassisNumber: req.valid.params.chassisNumber }, { $set: req.valid.body }, { new: true });
+      const vehicle = await updateCatalogVehicle(req.valid.params.chassisNumber, req.valid.body);
       if (!vehicle) throw notFound('Catalog record');
       res.json({ vehicle });
     },
   );
 
   router.delete('/catalog/:chassisNumber', requireRole('admin'), validate({ params: z.object({ chassisNumber: z.string().min(5).max(30).transform(normalizeSerial) }) }), async (req, res) => {
-    const result = await CatalogVehicle.deleteOne({ chassisNumber: req.valid.params.chassisNumber });
-    if (!result.deletedCount) throw notFound('Catalog record');
+    if (!(await deleteCatalogVehicle(req.valid.params.chassisNumber))) throw notFound('Catalog record');
     res.status(204).end();
   });
 

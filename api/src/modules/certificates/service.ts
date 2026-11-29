@@ -1,7 +1,7 @@
 import type { Config } from '../../config.ts';
 import type { ChainService } from '../../chain/service.ts';
 import { logger } from '../../logger.ts';
-import { Vehicle } from '../../models/Vehicle.ts';
+import { findVehicle, updateVehicle } from '../../repos/vehicles.ts';
 import { notFound } from '../../lib/errors.ts';
 import { renderCertificateSvg, type CertificateData } from './svg.ts';
 
@@ -20,7 +20,7 @@ export const createCertificateService = (config: Config, chain: ChainService): C
   const storage = config.pinata.jwt ? 'ipfs' : 'api';
 
   const load = async (tokenId: number): Promise<CertificateData> => {
-    const v = await Vehicle.findOne({ tokenId }).lean();
+    const v = await findVehicle(tokenId);
     if (!v) throw notFound('Certificate');
     return {
       tokenId: v.tokenId,
@@ -96,7 +96,7 @@ export const createCertificateService = (config: Config, chain: ChainService): C
         return undefined;
       }
       await chain.setTokenURI(tokenId, uri);
-      await Vehicle.updateOne({ tokenId }, { metadataUri: uri });
+      await updateVehicle(tokenId, { metadataUri: uri });
       logger.info({ tokenId, storage }, 'Certificate issued');
       return uri;
     },

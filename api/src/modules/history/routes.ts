@@ -4,10 +4,10 @@ import type { TransactionKind } from '@taxtron/shared';
 import type { AppDeps } from '../../deps.ts';
 import { validate } from '../../lib/validate.ts';
 import { requireAuth } from '../../auth/session.ts';
-import { Transaction, type TransactionDoc } from '../../models/Transaction.ts';
+import { transactionsForWallet, type Transaction } from '../../repos/transactions.ts';
 
-export const serializeTransaction = (t: TransactionDoc) => ({
-  id: t.id as string,
+export const serializeTransaction = (t: Transaction) => ({
+  id: t.id,
   kind: t.kind,
   txHash: t.txHash,
   blockNumber: t.blockNumber,
@@ -41,11 +41,7 @@ export const historyRouter = (_deps: AppDeps) => {
     async (req, res) => {
       const { type, limit, skip } = req.valid.query as { type: 'tax' | 'ownership' | 'all'; limit: number; skip: number };
       const kinds = type === 'tax' ? TAX : type === 'ownership' ? OWNERSHIP : [...TAX, ...OWNERSHIP];
-      const filter = { parties: req.user!.walletAddress, kind: { $in: kinds } };
-      const [items, total] = await Promise.all([
-        Transaction.find(filter).sort({ at: -1 }).skip(skip).limit(limit),
-        Transaction.countDocuments(filter),
-      ]);
+      const { items, total } = await transactionsForWallet(req.user!.walletAddress, kinds, limit, skip);
       res.json({ total, transactions: items.map(serializeTransaction) });
     },
   );

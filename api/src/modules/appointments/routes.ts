@@ -4,7 +4,7 @@ import type { AppDeps } from '../../deps.ts';
 import { validate } from '../../lib/validate.ts';
 import { badRequest } from '../../lib/errors.ts';
 import { requireAuth, requireRole } from '../../auth/session.ts';
-import { Appointment } from '../../models/Appointment.ts';
+import { bookedTimes, listAppointments } from '../../repos/appointments.ts';
 import { SLOT_TIMES, OPEN_WEEKDAYS, bookableRange, dateProblem } from './slots.ts';
 
 export const appointmentsRouter = (_deps: AppDeps) => {
@@ -15,7 +15,7 @@ export const appointmentsRouter = (_deps: AppDeps) => {
     const date: string = req.valid.query.date;
     const problem = dateProblem(date);
     if (problem) throw badRequest(problem);
-    const booked = new Set((await Appointment.find({ date }).select('time').lean()).map((a) => a.time));
+    const booked = new Set(await bookedTimes(date));
     res.json({
       date,
       slots: SLOT_TIMES.map((time) => ({ time, available: !booked.has(time) })),
@@ -39,15 +39,7 @@ export const appointmentsRouter = (_deps: AppDeps) => {
     }),
     async (req, res) => {
       const { from, to } = req.valid.query as { from?: string; to?: string };
-      const filter: Record<string, unknown> = {};
-      if (from || to) filter.date = { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) };
-      const appointments = await Appointment.find(filter)
-        .sort({ date: 1, time: 1 })
-        .limit(500)
-        .populate('bookedBy', 'fullName')
-        .populate('application', 'applicationId status vehicle.make vehicle.model')
-        .lean();
-      res.json({ appointments });
+      res.json({ appointments: await listAppointments({ from, to }) });
     },
   );
 

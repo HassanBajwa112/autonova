@@ -1,21 +1,46 @@
 # Hosting
 
-## What is deployed on Vercel
+AutoNova runs on three hosted pieces, all free tier:
 
-Only the **web app** (`web/`, a static Vite build). `web/vercel.json` rewrites every route to `index.html` for the single-page app, and answers `/api/*` with a clear 503 (`web/api/offline.js`) so the app shows a "Backend not connected" notice instead of failing oddly.
-
-The public pages (home, fees, verify form, help) load. Signing in, registration and payments need the rest of the system:
-
-| Part | Runs on Vercel? | Why |
+| Piece | Where | Notes |
 |---|---|---|
-| `web/` | Yes | Static files |
-| `api/` | No | Long-running Express server with a blockchain indexer |
-| MongoDB | No | Use MongoDB Atlas |
-| Chain | No | Local Anvil only; a public deployment needs a testnet and a funded deployer |
-| `fraud-service/` | No | Python process (the API falls back to rule-based scoring without it) |
+| Web app and API | **Vercel** (project `autonova`) | The API is one serverless function, `web/api/index.js`, built from `api/src/serverless.ts` by `scripts/bundle-api.mjs` at deploy time. `web/vercel.json` rewrites `/api/*` to it and everything else to the single-page app |
+| Database | **Supabase** (project `autonova`) | See `docs/DATABASE.md` |
+| Blockchain | **Sepolia** testnet | The contract is deployed with `npm run deploy:sepolia -w contracts` |
 
-## Connecting a real backend later
+## Chain indexing without a background process
 
-1. Host the API (Render, Railway or Fly.io), with MongoDB Atlas and a testnet RPC. Copy `api/.env.example`, set strong secrets, and deploy the contract with `npm run deploy -w contracts` against the testnet.
-2. In `web/vercel.json`, replace the `/api/:path*` rewrite's destination with `https://<your-api-host>/api/:path*`. Cookies stay same-origin because the browser only talks to the Vercel domain.
-3. Point the web app's chain config at the testnet (`web/src/wallet/config.ts`).
+A serverless function cannot run a polling loop, so the indexer works on demand: a request that arrives when the last sync is more than 8 seconds old first syncs new contract events (up to 7 seconds), then answers. A lease row in the database (`indexer_lease`) stops several instances from indexing at once. Reads can therefore lag a new transaction by a few seconds; the web app already shows "updating your records" while that happens.
+
+## Environment variables (Vercel project settings)
+
+Set automatically by the project: `VITE_CHAIN_ID`, `VITE_RPC_URL`, `RPC_URL`, `CHAIN_ID`, `TRUST_PROXY`, `WEB_ORIGIN`, `PUBLIC_API_URL`.
+
+Add yourself (secrets, type *Sensitive*):
+
+| Name | Value |
+|---|---|
+| `DATABASE_URL` | Supabase pooler connection string (Project Settings > Database > Connection string > *Transaction pooler*, port 6543), with your database password |
+| `JWT_SECRET` | 32+ random characters, e.g. `openssl rand -hex 32` |
+
+Set after deploying the contract: `REGISTRY_ADDRESS` (the contract address) and `DEPLOY_BLOCK` (the block it was deployed in), both printed in `shared/deployments/sepolia.json`.
+
+Optional: `ANTHROPIC_API_KEY` (assistant chat), `PINATA_JWT` (certificates on IPFS), `REGISTRAR_PRIVATE_KEY` (writes certificate metadata on-chain).
+
+After changing a variable, redeploy (Deployments > Redeploy) so the function picks it up.
+
+## Deploying the contract to Sepolia
+
+1. A throwaway admin wallet lives in `contracts/.env.sepolia` (git-ignored). It is the contract's admin, inspector, treasury and registrar. Fund its address with free Sepolia ETH from a faucet.
+2. `npm run deploy:sepolia -w contracts` deploys and writes `shared/deployments/sepolia.json`.
+3. Import the wallet's private key into MetaMask (*Import account*) and switch to Sepolia. That account is the admin console's on-chain wallet.
+
+## The hosted admin login
+
+Sign in at `/staff/sign-in` with the email and password stored in `api/.env.production` (git-ignored). The Supabase `users` table holds only the password hash. Create more staff from the console's Users page.
+
+## Limits to know about
+
+- Free Sepolia RPCs rate-limit; heavy use may need a keyed provider (Alchemy, Infura) in `RPC_URL` and `VITE_RPC_URL`.
+- Rate limiting is per function instance.
+- The fraud-detection service (Python) is not hosted; the API falls back to rule-based scoring.

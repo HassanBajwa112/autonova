@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { CITIZEN_PASSWORD, makeApp, newWallet, signInCitizen, signInStaff, STAFF_PASSWORD, uniqueCnic } from './helpers.ts';
 import { LOGIN_ERROR_MESSAGE } from '@taxtron/shared';
-import { User } from '../src/models/User.ts';
+import { sql } from '../src/db/client.ts';
 
 describe('wallet sign-in', () => {
   it('registers a new wallet, then signs it in, with an httpOnly session cookie', async () => {
@@ -139,7 +139,7 @@ describe('staff sign-in', () => {
   it('ends the session immediately when an account is deactivated', async () => {
     const { app } = makeApp();
     const { agent, email } = await signInStaff(app, 'inspector');
-    await User.updateOne({ email }, { isActive: false });
+    await sql`update users set is_active = false where email = ${email}`;
     await agent.get('/api/auth/me').expect(401);
   });
 

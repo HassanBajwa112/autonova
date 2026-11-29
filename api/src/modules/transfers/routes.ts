@@ -5,12 +5,12 @@ import type { AppDeps } from '../../deps.ts';
 import { validate } from '../../lib/validate.ts';
 import { badRequest, notFound } from '../../lib/errors.ts';
 import { requireAuth, requireRole } from '../../auth/session.ts';
-import { Transfer, type TransferDoc } from '../../models/Transfer.ts';
-import { User } from '../../models/User.ts';
-import { Vehicle } from '../../models/Vehicle.ts';
+import { listTransfers, listTransfersForToken, listTransfersForWallet, type Transfer } from '../../repos/transfers.ts';
+import { findActiveCitizenByCnic, usersByWallets } from '../../repos/users.ts';
+import { findVehicle } from '../../repos/vehicles.ts';
 
-const serializeTransfer = (t: TransferDoc, names: Map<string, string>) => ({
-  id: t.id as string,
+const serializeTransfer = (t: Transfer, names: Map<string, string>) => ({
+  id: t.id,
   tokenId: t.tokenId,
   plate: t.plate,
   fromWallet: t.fromWallet,
@@ -28,7 +28,7 @@ const serializeTransfer = (t: TransferDoc, names: Map<string, string>) => ({
 
 const namesFor = async (transfers: { fromWallet: string; toWallet: string }[], mask: boolean) => {
   const wallets = [...new Set(transfers.flatMap((t) => [t.fromWallet, t.toWallet]))];
-  const users = await User.find({ walletAddress: { $in: wallets } }).select('walletAddress fullName').lean();
+  const users = await usersByWallets(wallets);
   return new Map(users.map((u) => [u.walletAddress, mask ? maskName(u.fullName) : u.fullName]));
 };
 
@@ -53,7 +53,7 @@ export const transfersRouter = (_deps: AppDeps) => {
     async (req, res) => {
       const cnic: string = req.valid.query.cnic;
       if (cnic === req.user!.cnic) throw badRequest('You cannot transfer a vehicle to yourself.');
-      const buyer = await User.findOne({ cnic, role: 'citizen', isActive: true }).lean();
+      const buyer = await findActiveCitizenByCnic(cnic);
       if (!buyer) throw notFound('No AutoNova account with this CNIC. Ask the buyer to sign up first');
       res.json({
         recipient: { name: maskName(buyer.fullName), cnic: maskCnic(buyer.cnic), walletAddress: buyer.walletAddress },
@@ -63,9 +63,7 @@ export const transfersRouter = (_deps: AppDeps) => {
 
   router.get('/mine', requireAuth, async (req, res) => {
     const wallet = req.user!.walletAddress;
-    const transfers = await Transfer.find({ $or: [{ fromWallet: wallet }, { toWallet: wallet }] })
-      .sort({ requestedAt: -1 })
-      .limit(100);
+    const transfers = await listTransfersForWallet(wallet, 100);
     const names = await namesFor(transfers, true);
     res.json({
       outgoing: transfers.filter((t) => t.fromWallet === wallet).map((t) => serializeTransfer(t, names)),
@@ -80,7 +78,7 @@ export const transfersRouter = (_deps: AppDeps) => {
     validate({ query: z.object({ state: z.enum(TRANSFER_STATES).optional() }) }),
     async (req, res) => {
       const state = req.valid.query.state as TransferStateName | undefined;
-      const transfers: TransferDoc[] = await Transfer.find(state ? { state } : {}).sort({ requestedAt: -1 }).limit(200);
+      const transfers = await listTransfers({ state, limit: 200 });
       const names = await namesFor(transfers, false);
       res.json({ transfers: transfers.map((t) => serializeTransfer(t, names)) });
     },
@@ -93,10 +91,10 @@ export const transfersRouter = (_deps: AppDeps) => {
     validate({ params: z.object({ tokenId: z.coerce.number().int().positive() }) }),
     async (req, res) => {
       const tokenId: number = req.valid.params.tokenId;
-      const vehicle = await Vehicle.findOne({ tokenId }).lean();
+      const vehicle = await findVehicle(tokenId);
       const staff = req.user!.role !== 'citizen';
       if (!vehicle || (!staff && vehicle.ownerWallet !== req.user!.walletAddress)) throw notFound('Vehicle');
-      const transfers = await Transfer.find({ tokenId }).sort({ requestedAt: -1 });
+      const transfers = await listTransfersForToken(tokenId);
       const names = await namesFor(transfers, !staff);
       res.json({ transfers: transfers.map((t) => serializeTransfer(t, names)) });
     },

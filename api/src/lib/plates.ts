@@ -1,7 +1,7 @@
 import { PLATE_PATTERN, normalizePlate } from '@taxtron/shared';
 import type { ChainService } from '../chain/service.ts';
-import { Application } from '../models/Application.ts';
-import { nextSequence } from '../models/Counter.ts';
+import { plateIsReserved } from '../repos/applications.ts';
+import { nextSequence } from '../repos/counters.ts';
 import { conflict, badRequest } from './errors.ts';
 
 const PER_SERIES = 9999;
@@ -26,11 +26,7 @@ export const plateForSequence = (sequence: number, prefix = ''): string => {
 };
 
 const isFree = async (plate: string, chain: ChainService, exceptApplicationId?: string) => {
-  const taken = await Application.exists({
-    plate,
-    ...(exceptApplicationId ? { applicationId: { $ne: exceptApplicationId } } : {}),
-  });
-  if (taken) return false;
+  if (await plateIsReserved(plate, exceptApplicationId)) return false;
   return chain.isPlateAvailable(plate);
 };
 

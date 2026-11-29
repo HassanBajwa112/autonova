@@ -9,8 +9,8 @@ import type { AppDeps } from '../src/deps.ts';
 import { rulesScore } from '../src/fraud/service.ts';
 import type { ChainService, OnChainVehicle, TaxLine } from '../src/chain/service.ts';
 import type { IndexerStatus } from '../src/chain/indexer.ts';
-import { User } from '../src/models/User.ts';
-import { CatalogVehicle } from '../src/models/CatalogVehicle.ts';
+import { createUser } from '../src/repos/users.ts';
+import { createCatalogVehicle } from '../src/repos/catalog.ts';
 import { hashPassword } from '../src/lib/password.ts';
 import { bookableRange, OPEN_WEEKDAYS } from '../src/modules/appointments/slots.ts';
 
@@ -136,7 +136,7 @@ export const STAFF_PASSWORD = 'correct horse battery staple';
 export const signInStaff = async (app: Express, role: 'admin' | 'inspector') => {
   const account = newWallet();
   const email = `${role}-${account.address.slice(2, 8).toLowerCase()}@taxtron.local`;
-  await User.create({
+  await createUser({
     fullName: `Test ${role}`,
     email,
     cnic: uniqueCnic(),
@@ -177,7 +177,7 @@ export const CIVIC = {
   vehicleClass: 'Car' as const,
 };
 
-export const seedCatalog = () => CatalogVehicle.create(CIVIC);
+export const seedCatalog = () => createCatalogVehicle(CIVIC);
 
 export const applicationBody = (overrides: Record<string, unknown> = {}) => ({
   source: 'catalog',

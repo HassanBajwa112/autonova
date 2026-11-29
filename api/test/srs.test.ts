@@ -5,14 +5,11 @@ import { daysUntilTaxDeadline, taxDeadline } from '@taxtron/shared';
 import { handleEvent, type ChainEvent } from '../src/chain/handlers.ts';
 import { rulesScore } from '../src/fraud/service.ts';
 import { runTaxReminders } from '../src/modules/notifications/deadlines.ts';
-import { CatalogVehicle } from '../src/models/CatalogVehicle.ts';
-import { FraudAlert } from '../src/models/FraudAlert.ts';
-import { Notification } from '../src/models/Notification.ts';
-import { OwnershipHistory } from '../src/models/OwnershipHistory.ts';
-import { Transaction } from '../src/models/Transaction.ts';
-import { Transfer } from '../src/models/Transfer.ts';
-import { User } from '../src/models/User.ts';
-import { Vehicle } from '../src/models/Vehicle.ts';
+import { sql } from '../src/db/client.ts';
+import { createCatalogVehicle } from '../src/repos/catalog.ts';
+import { findUserByWallet } from '../src/repos/users.ts';
+import { addTaxPayment, findVehicle, updateVehicle } from '../src/repos/vehicles.ts';
+import { countRows, firstRow } from './db.ts';
 import { applicationBody, FakeChain, makeApp, newWallet, seedCatalog, signInCitizen, signInStaff } from './helpers.ts';
 
 let block = 500n;
@@ -53,33 +50,32 @@ describe('SRS: ER diagram entities', () => {
     await handleEvent(event('TransferApproved', { tokenId: 1n }), ctx);
     await handleEvent(event('TransferCompleted', { tokenId: 1n, from: wallet, to, feeWei: 5n }), { ...ctx, at: new Date('2026-07-01T10:00:00Z') });
 
-    const periods = await OwnershipHistory.find({ tokenId: 1 }).sort({ startDate: 1 }).lean();
+    const periods = await sql<{ ownerWallet: string; ownerName: string | null; startDate: Date; endDate: Date | null }[]>`select * from ownership_history where token_id = 1 order by start_date`;
     expect(periods).toHaveLength(2);
     expect(periods[0]).toMatchObject({ ownerWallet: wallet, ownerName: 'Sana Seller' });
     expect(periods[0]!.endDate).toEqual(new Date('2026-07-01T10:00:00Z'));
     expect(periods[1]).toMatchObject({ ownerWallet: to });
-    expect(periods[1]!.endDate).toBeUndefined();
-    expect(await Transfer.findOne({ tokenId: 1 }).lean()).toMatchObject({ state: 'completed', transferId: expect.stringMatching(/^TRF-2026-\d{5}$/) });
-    expect((await Vehicle.findOne({ tokenId: 1 }).lean())?.ownerName).toBe('Hamza Buyer');
+    expect(periods[1]!.endDate).toBeNull();
+    expect(await firstRow('transfers')).toMatchObject({ state: 'completed', transferId: expect.stringMatching(/^TRF-2026-\d{5}$/) });
+    expect((await findVehicle(1))?.ownerName).toBe('Hamza Buyer');
     void owner;
   });
 
   it('marks the vehicle and the applicant verified after an on-chain approval (isVerified)', async () => {
     const { wallet } = await registered();
-    expect((await Vehicle.findOne({ tokenId: 1 }).lean())?.isVerified).toBe(true);
-    expect((await User.findOne({ walletAddress: wallet }).lean())?.isVerified).toBe(true);
+    expect((await findVehicle(1))?.isVerified).toBe(true);
+    expect((await findUserByWallet(wallet))?.isVerified).toBe(true);
   });
 
   it('keeps the registration fee, year and appointment status (Inspection, Appointment)', async () => {
     const { applicationId, owner } = await registered();
     const { body } = await owner.agent.get(`/api/applications/${applicationId}`).expect(200);
     expect(body.application.totalFeePkr).toBe(5000);
-    const { Appointment } = await import('../src/models/Appointment.ts');
-    expect((await Appointment.findOne().lean())?.status).toBe('completed');
+    expect((await firstRow<{ status: string }>('appointments'))?.status).toBe('completed');
   });
 
   it('stores basePrice and taxRate on catalog records (VehicleDatabase)', async () => {
-    const created = await CatalogVehicle.create({ chassisNumber: 'CATALOG0001', engineNumber: 'E1', make: 'Honda', model: 'Civic', modelYear: 2023, engineCC: 1799, vehicleClass: 'Car', basePrice: 4_500_000, taxRate: 15 });
+    const created = await createCatalogVehicle({ chassisNumber: 'CATALOG0001', engineNumber: 'E1', make: 'Honda', model: 'Civic', modelYear: 2023, engineCC: 1799, vehicleClass: 'Car', basePrice: 4_500_000, taxRate: 15 });
     expect(created).toMatchObject({ basePrice: 4_500_000, taxRate: 15 });
   });
 });
@@ -95,10 +91,10 @@ describe('SRS: notifications for ownership updates and due taxes', () => {
     await handleEvent(event('TransferApproved', { tokenId: 1n }), ctx);
     await handleEvent(event('TransferCompleted', { tokenId: 1n, from: wallet, to, feeWei: 5n }), ctx);
 
-    const sellerUser = await User.findOne({ walletAddress: wallet }).lean();
-    const buyerUser = await User.findOne({ walletAddress: to }).lean();
-    const seller = await Notification.find({ user: sellerUser!._id }).lean();
-    const buyers = await Notification.find({ user: buyerUser!._id }).lean();
+    const sellerUser = await findUserByWallet(wallet);
+    const buyerUser = await findUserByWallet(to);
+    const seller = await sql<{ kind: string }[]>`select kind from notifications where user_id = ${sellerUser!.id}`;
+    const buyers = await sql<{ kind: string }[]>`select kind from notifications where user_id = ${buyerUser!.id}`;
     expect(seller.filter((n) => n.kind === 'transfer_requested')).toHaveLength(1);
     expect(buyers.map((n) => n.kind)).toEqual(expect.arrayContaining(['transfer_requested', 'transfer_approved', 'transfer_completed']));
     expect(seller.map((n) => n.kind)).toEqual(expect.arrayContaining(['inspection_approved', 'vehicle_registered', 'transfer_completed']));
@@ -123,7 +119,7 @@ describe('SRS: notifications for ownership updates and due taxes', () => {
 
   it('sends tax-deadline reminders once, at the right time, and an overdue notice later', async () => {
     const { owner } = await registered(new Date('2026-01-10T10:00:00Z'));
-    await Notification.deleteMany({});
+    await sql`delete from notifications`;
     expect(taxDeadline(2026)).toBe('2026-12-31');
     expect(daysUntilTaxDeadline(2026, '2026-12-01')).toBe(30);
 
@@ -136,8 +132,8 @@ describe('SRS: notifications for ownership updates and due taxes', () => {
     expect(kinds).toEqual(expect.arrayContaining(['tax_due', 'tax_overdue']));
 
     // Once paid, no more reminders for that year.
-    await Vehicle.updateOne({ tokenId: 1 }, { $push: { taxPayments: { year: 2026, amountPkr: 6000, amountWei: '1', txHash: '0x1', paidAt: new Date() } } });
-    await Notification.deleteMany({});
+    await addTaxPayment(1, { year: 2026, amountPkr: 6000, amountWei: '1', payer: null, txHash: '0x1', paidAt: new Date() });
+    await sql`delete from notifications`;
     expect(await runTaxReminders(new Date('2027-01-06T08:00:00Z'))).toBe(0);
   });
 });
@@ -148,7 +144,7 @@ describe('SRS: transaction log and history (tax and ownership)', () => {
     const tax = event('TaxPaid', { tokenId: 1n, year: 2026, payer: wallet, amountPkr: 6000n, amountWei: 6n * 10n ** 15n });
     await handleEvent(tax, ctx);
     await handleEvent(tax, ctx);
-    expect(await Transaction.countDocuments({ kind: 'tax_paid' })).toBe(1);
+    expect(await countRows('transactions', { kind: 'tax_paid' })).toBe(1);
 
     const all = (await owner.agent.get('/api/history/mine').expect(200)).body;
     expect(all.transactions.map((t: { kind: string }) => t.kind)).toEqual(expect.arrayContaining(['tax_paid', 'vehicle_registered']));
@@ -181,12 +177,12 @@ describe('SRS 4.1.1: fraud detection', () => {
     // Transferred an hour after registration, to an account created moments ago, at 2 am PKT.
     await handleEvent(event('TransferRequested', { tokenId: 1n, from: wallet, to }), { ...ctx, at: new Date('2026-06-15T21:00:00Z') });
 
-    const alert = await FraudAlert.findOne().lean();
+    const alert = await firstRow<{ score: number; reasons: string[] }>('fraud_alerts');
     expect(alert).toMatchObject({ kind: 'transfer_requested', status: 'open', plate: 'AAA-0001' });
     expect(alert!.score).toBeGreaterThanOrEqual(0.6);
     expect(alert!.reasons.length).toBeGreaterThan(0);
-    expect((await Transaction.findOne({ kind: 'transfer_requested' }).lean())?.fraudScore).toBeGreaterThanOrEqual(0.6);
-    expect(await Notification.countDocuments({ kind: 'fraud_alert' })).toBeGreaterThan(0);
+    expect((await sql<{ fraudScore: number }[]>`select fraud_score from transactions where kind = 'transfer_requested'`)[0]?.fraudScore).toBeGreaterThanOrEqual(0.6);
+    expect(await countRows('notifications', { kind: 'fraud_alert' })).toBeGreaterThan(0);
 
     const list = (await admin.agent.get('/api/admin/fraud-alerts?status=open').expect(200)).body;
     expect(list.alerts).toHaveLength(1);
@@ -202,7 +198,7 @@ describe('SRS 4.1.1: fraud detection', () => {
   it('does not flag ordinary activity', async () => {
     const { ctx, wallet } = await registered();
     await handleEvent(event('TaxPaid', { tokenId: 1n, year: 2026, payer: wallet, amountPkr: 6000n, amountWei: 1n }), { ...ctx, at: new Date('2026-06-20T07:00:00Z') });
-    expect(await FraudAlert.countDocuments()).toBe(0);
+    expect(await countRows('fraud_alerts')).toBe(0);
   });
 
   it('only admins can see fraud alerts', async () => {
@@ -239,7 +235,7 @@ describe('SRS: admin monitoring and reports', () => {
 
   it('generates a tax-compliance report, as JSON and as a safe CSV', async () => {
     const { ctx, wallet } = await registered();
-    await Vehicle.updateOne({ tokenId: 1 }, { ownerName: '=HYPERLINK("http://evil")' });
+    await updateVehicle(1, { ownerName: '=HYPERLINK("http://evil")' });
     const admin = await signInStaff(makeApp().app, 'admin');
     const before = (await admin.agent.get('/api/admin/reports/tax-compliance?year=2026').expect(200)).body;
     expect(before.totals).toMatchObject({ vehicles: 1, paid: 0, unpaid: 1, compliancePercent: 0 });
@@ -299,10 +295,10 @@ describe('SRS: CRUD on vehicle records', () => {
     // Delete: only an admin, and only after the vehicle is suspended. The chain record is untouched.
     await owner.agent.delete('/api/vehicles/1').expect(403);
     await admin.agent.delete('/api/vehicles/1').expect(409);
-    await Vehicle.updateOne({ tokenId: 1 }, { status: 'Suspended' });
+    await updateVehicle(1, { status: 'Suspended' });
     await admin.agent.delete('/api/vehicles/1').expect(204);
     expect((await owner.agent.get('/api/vehicles/mine').expect(200)).body.vehicles).toHaveLength(0);
-    expect(await Vehicle.countDocuments({ tokenId: 1, archived: true })).toBe(1);
+    expect(await countRows('vehicles', { tokenId: 1, archived: true })).toBe(1);
   });
 
   it('gives an admin full CRUD on the vehicle catalog', async () => {
@@ -328,7 +324,7 @@ describe('SRS: user can verify their vehicle data against the blockchain', () =>
     expect(ok.verified).toBe(true);
     expect(ok.checks.every((c: { match: boolean }) => c.match)).toBe(true);
 
-    await Vehicle.updateOne({ tokenId: 1 }, { make: 'Tampered' });
+    await sql`update vehicles set make = 'Tampered' where token_id = 1`;
     const bad = (await owner.agent.get('/api/vehicles/1/verify').expect(200)).body;
     expect(bad.verified).toBe(false);
     expect(bad.checks.find((c: { field: string }) => c.field === 'Make')).toMatchObject({ recorded: 'Tampered', onChain: 'Honda', match: false });

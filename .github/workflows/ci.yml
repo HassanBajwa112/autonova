@@ -48,9 +48,13 @@ jobs:
     name: API (typecheck, tests)
     runs-on: ubuntu-latest
     services:
-      mongo:
-        image: mongo:8.0
-        ports: ['27017:27017']
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -61,7 +65,7 @@ jobs:
       - run: npm run typecheck -w api
       - run: npm test -w api
         env:
-          TEST_MONGO_URI: mongodb://127.0.0.1:27017/taxtron_ci
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/autonova_ci
 
   fraud:
     name: Fraud-detection service (Python tests)
@@ -94,9 +98,13 @@ jobs:
     needs: [contracts, api, web, fraud]
     runs-on: ubuntu-latest
     services:
-      mongo:
-        image: mongo:8.0
-        ports: ['27017:27017']
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -113,6 +121,8 @@ jobs:
       - run: npx playwright install --with-deps chromium
         working-directory: e2e
       - name: Start the stack (same command as local development)
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/autonova_dev
         run: |
           npm run dev > dev.log 2>&1 &
           for i in $(seq 1 120); do

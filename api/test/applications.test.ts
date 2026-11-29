@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { inspectionIdFor, serialHash } from '@taxtron/shared';
 import { applicationBody, bookableDate, makeApp, seedCatalog, signInCitizen, signInStaff } from './helpers.ts';
-import { Appointment } from '../src/models/Appointment.ts';
+import { sql } from '../src/db/client.ts';
+
+const appointmentCount = async () => (await sql<{ n: number }[]>`select count(*)::int as n from appointments`)[0]!.n;
 
 describe('applications', () => {
   it('uses catalog data, not what the browser sent, for catalog applications', async () => {
@@ -79,9 +81,9 @@ describe('applications', () => {
     await seedCatalog();
     const { agent } = await signInCitizen(app);
     const { body } = await agent.post('/api/applications').send(applicationBody()).expect(201);
-    expect(await Appointment.countDocuments()).toBe(1);
+    expect(await appointmentCount()).toBe(1);
     await agent.delete(`/api/applications/${body.application.applicationId}`).expect(204);
-    expect(await Appointment.countDocuments()).toBe(0);
+    expect(await appointmentCount()).toBe(0);
     const mine = await agent.get('/api/applications/mine').expect(200);
     expect(mine.body.applications).toHaveLength(0);
   });

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { applicationBody, makeApp, newWallet, seedCatalog, signInCitizen, signInStaff } from './helpers.ts';
-import { Application } from '../src/models/Application.ts';
-import { Vehicle } from '../src/models/Vehicle.ts';
-import { User } from '../src/models/User.ts';
+import { findApplication } from '../src/repos/applications.ts';
+import { addTaxPayment } from '../src/repos/vehicles.ts';
+import { countRows, insertVehicle } from './db.ts';
 
 /** Regression tests for the access-control findings in AUDIT.md (B-1 to B-4, H-4). */
 describe('audit regressions: access control', () => {
@@ -54,7 +54,7 @@ describe('audit regressions: access control', () => {
     const legacy = await request(app).post('/api/admin/create').send({ email: 'x@y.z', password: 'p' });
     expect([401, 404]).toContain(legacy.status);
     await request(app).post('/api/admin/staff').send({ email: 'x@y.z', role: 'admin' }).expect(401);
-    expect(await User.countDocuments({ role: 'admin' })).toBe(0);
+    expect(await countRows('users', { role: 'admin' })).toBe(0);
   });
 
   it("B-3: citizens cannot read each other's applications", async () => {
@@ -75,10 +75,10 @@ describe('audit regressions: access control', () => {
       .post('/api/applications')
       .send(applicationBody({ status: 'registered', plate: 'VIP-1', tokenId: 1, approvalTxHash: '0xabc' }))
       .expect(201);
-    const stored = await Application.findOne({ applicationId: body.application.applicationId }).lean();
+    const stored = await findApplication(body.application.applicationId);
     expect(stored).toMatchObject({ status: 'submitted' });
-    expect(stored?.plate).toBeUndefined();
-    expect(stored?.tokenId).toBeUndefined();
+    expect(stored?.plate).toBeNull();
+    expect(stored?.tokenId).toBeNull();
   });
 
   it('B-4: no route lets a browser mark a vehicle paid or registered', async () => {
@@ -93,12 +93,12 @@ describe('audit regressions: access control', () => {
   it('B-3: public plate verification exposes no personal data', async () => {
     const { app } = makeApp();
     const owner = newWallet();
-    await Vehicle.create({
+    await insertVehicle({
       tokenId: 7, inspectionId: '0x01', plate: 'ABC-0007', ownerWallet: owner.address.toLowerCase(),
       make: 'Honda', model: 'Civic', modelYear: 2023, engineCC: 1799, vehicleClass: 'Car',
       registeredYear: 2026, registeredAt: new Date(), registrationTxHash: '0x02', registrationFeeWei: '1',
-      taxPayments: [{ year: 2026, amountPkr: 6000, amountWei: '1', txHash: '0x03', paidAt: new Date() }],
     });
+    await addTaxPayment(7, { year: 2026, amountPkr: 6000, amountWei: '1', payer: null, txHash: '0x03', paidAt: new Date() });
     const { body } = await request(app).get('/api/public/verify/abc 0007').expect(200);
     expect(body.vehicle).toMatchObject({ plate: 'ABC-0007', taxPaidThisYear: true });
     const json = JSON.stringify(body);
@@ -108,7 +108,7 @@ describe('audit regressions: access control', () => {
 
   it('hides other people\'s vehicles behind 404', async () => {
     const { app } = makeApp();
-    await Vehicle.create({
+    await insertVehicle({
       tokenId: 9, inspectionId: '0x09', plate: 'ABC-0009', ownerWallet: newWallet().address.toLowerCase(),
       make: 'Honda', model: 'City', modelYear: 2020, engineCC: 1300, vehicleClass: 'Car',
       registeredYear: 2026, registeredAt: new Date(), registrationTxHash: '0x02', registrationFeeWei: '1',

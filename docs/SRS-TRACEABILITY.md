@@ -76,21 +76,21 @@ All four hold for the demonstration: internet-enabled devices, an operational bl
 | **4.1.1 Fraud Detection** | System analyses transactions, the AI model finds patterns, suspicious activity is flagged, the admin is notified and reviews; otherwise monitoring continues | Every registration, tax payment and transfer is scored as the indexer reads it. Flagged transactions create a `FraudAlert`, notify every admin, and wait in `/console/fraud` for a recorded decision (mark as fraud or dismiss, with a note). Unflagged transactions are simply logged. Tests: `test_model.py`, `srs.test.ts` |
 
 ## 4.2 Hardware and software
-Intel Core i5 / 8 GB RAM is more than enough. Software used: **React**, **Node.js**, **Express.js**, **MongoDB**, **Ethereum** (local Anvil chain, Solidity), **Python** (the AI/ML module), VS Code, Git, and a modern browser. Windows works as well as macOS and Linux.
+Intel Core i5 / 8 GB RAM is more than enough. Software used: **React**, **Node.js**, **Express.js**, **PostgreSQL** (Supabase in the cloud), **Ethereum** (local Anvil chain, Solidity), **Python** (the AI/ML module), VS Code, Git, and a modern browser. Windows works as well as macOS and Linux.
 
 ## 4.3 Database design (ER diagram)
 
-| ER entity | Collection | Notes |
+| ER entity | Table | Notes |
 |---|---|---|
-| VehicleDatabase (chassisNumber, make, model, year, engineCapacity, fuelType, basePrice, taxRate) | `catalogvehicles` | Full admin CRUD. `engineCapacity` is stored as `engineCC` and `year` as `modelYear` |
+| VehicleDatabase (chassisNumber, make, model, year, engineCapacity, fuelType, basePrice, taxRate) | `catalog_vehicles` | Full admin CRUD. `engineCapacity` is stored as `engine_cc` and `year` as `model_year` |
 | Vehicle (registrationNumber, ownerName, isVerified) | `vehicles` | `registrationNumber` is the plate. Written only by the chain indexer, so it always matches the contract. `ownerName` is private to the owner and staff |
 | User (CNIC, fullName, email, password, walletAddress, phoneNumber, isVerified) | `users` | `password` is stored only as a scrypt hash. `isVerified` is set after an inspector checks the CNIC in person, or by an admin |
-| Admin (email, password) | `users` with `role: admin` | Admins and inspectors share the user collection and are told apart by role, so one login flow serves everyone (SRS 4.6.1: actors User, Admin) |
+| Admin (email, password) | `users` with `role: admin` | Admins and inspectors share the users table and are told apart by role, so one login flow serves everyone (SRS 4.6.1: actors User, Admin) |
 | Inspection (inspectionId, userId, engine/chassis, make, model, years, status, totalFee) | `applications` | `totalFeePkr` is the registration fee at application time |
 | OwnershipTransfer (transferId, vehicleId, fromOwner, toOwner, transferFee, status) | `transfers` | `transferId` looks like `TRF-2026-00001` |
-| OwnershipHistory (vehicleId, ownerId, startDate, endDate) | `ownershiphistories` | One row per period of ownership |
+| OwnershipHistory (vehicleId, ownerId, startDate, endDate) | `ownership_history` | One row per period of ownership |
 | Appointment (scheduledDate, status, timeSlot) | `appointments` | `status`: booked, completed, cancelled |
-| *(added)* | `transactions`, `notifications`, `fraudalerts` | Support the monitor, history, notification and fraud features above |
+| *(added)* | `transactions`, `notifications`, `fraud_alerts`, plus `vehicle_tax_payments` and `vehicle_history` (normalised out of `vehicles`) | Support the monitor, history, notification and fraud features above |
 
 ## 4.4 Risk analysis
 

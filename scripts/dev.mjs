@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // One command for local development: `npm run dev`
-//   1. checks prerequisites (Node, Foundry, MongoDB) and creates api/.env if missing
+//   1. checks prerequisites (Node, Foundry, PostgreSQL) and creates api/.env if missing
 //   2. starts the local chain, or reuses one already running
 //   3. deploys the contract if it is not on the chain, then seeds staff and catalog
 //   4. runs the API and the web app with labelled logs; Ctrl+C stops everything it started
@@ -137,11 +137,11 @@ const main = async () => {
   const env = Object.fromEntries(
     readFileSync(envFile, 'utf8').split('\n').filter((l) => /^\w+=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
   );
-  const mongo = new URL(env.MONGO_URI || 'mongodb://127.0.0.1:27017/taxtron_v2');
-  if (!(await portOpen(Number(mongo.port || 27017), mongo.hostname))) {
-    fail('MongoDB is not running.', 'Start it with: brew services start mongodb-community');
+  const database = new URL(env.DATABASE_URL || 'postgres://127.0.0.1:5432/autonova_dev');
+  if (!(await portOpen(Number(database.port || 5432), database.hostname))) {
+    fail('PostgreSQL is not running.', 'Install and start it with: brew install postgresql@17 && brew services start postgresql@17');
   }
-  step('MongoDB is running');
+  step('PostgreSQL is running');
 
   for (const [port, name] of [[4000, 'API'], [5173, 'web app']]) {
     if (await portOpen(port)) fail(`Port ${port} (${name}) is already in use.`, `Stop whatever is using it (lsof -i :${port}) and try again.`);

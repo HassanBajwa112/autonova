@@ -1,15 +1,15 @@
 import type { Hex } from 'viem';
 import { VEHICLE_STATUSES, formatPkr, type FraudFeatures, type TransactionKind } from '@taxtron/shared';
 import { logger } from '../logger.ts';
-import { Application } from '../models/Application.ts';
-import { Appointment } from '../models/Appointment.ts';
-import { FraudAlert } from '../models/FraudAlert.ts';
-import { nextSequence } from '../models/Counter.ts';
-import { OwnershipHistory } from '../models/OwnershipHistory.ts';
-import { Transaction } from '../models/Transaction.ts';
-import { Transfer } from '../models/Transfer.ts';
-import { User } from '../models/User.ts';
-import { Vehicle } from '../models/Vehicle.ts';
+import { completeAppointmentsForApplication } from '../repos/appointments.ts';
+import { findApplicationByInspectionId, updateApplication } from '../repos/applications.ts';
+import { nextSequence } from '../repos/counters.ts';
+import { insertFraudAlertOnce } from '../repos/fraud.ts';
+import { closeOwnership, openOwnership } from '../repos/ownership.ts';
+import { countTransferRequests, countWalletActivity, insertTransactionOnce, recentFeatures, setFraudScore } from '../repos/transactions.ts';
+import { advanceTransfer, createTransfer, latestTransfer, transferRequestExists } from '../repos/transfers.ts';
+import { markWalletVerified, usersByWallets } from '../repos/users.ts';
+import { addHistory, addTaxPayment, createVehicle, findVehicle, updateVehicle, vehicleExists, type HistoryKind } from '../repos/vehicles.ts';
 import type { FraudService } from '../fraud/service.ts';
 import { notifyAdmins, notifyWallets } from '../modules/notifications/service.ts';
 import type { ChainService } from './service.ts';
@@ -37,24 +37,9 @@ const lower = (value: unknown) => String(value).toLowerCase();
 const num = (value: unknown) => Number(value as bigint | number);
 const DAY = 86_400_000;
 
-type HistoryKind = 'registered' | 'tax_paid' | 'transferred' | 'status_changed' | 'metadata_set';
-
-/** Push a history entry once per (transaction, kind), so replays never duplicate it. */
-const pushHistory = async (
-  tokenId: number,
-  entry: { kind: HistoryKind; from?: string; to?: string; detail?: string },
-  event: ChainEvent,
-  at: Date,
-  extra: Record<string, unknown> = {},
-) => {
-  await Vehicle.updateOne(
-    { tokenId, history: { $not: { $elemMatch: { txHash: event.transactionHash, kind: entry.kind } } } },
-    {
-      ...extra,
-      $push: { history: { ...entry, txHash: event.transactionHash, blockNumber: Number(event.blockNumber), at } },
-    },
-  );
-};
+/** Push a history entry once per (transaction, kind). True when it is new, so replays never repeat the change that goes with it. */
+const pushHistory = (tokenId: number, entry: { kind: HistoryKind; from?: string; to?: string; detail?: string }, event: ChainEvent, at: Date) =>
+  addHistory(tokenId, { ...entry, txHash: event.transactionHash, blockNumber: Number(event.blockNumber), at });
 
 interface TxInfo {
   kind: TransactionKind;
@@ -76,7 +61,7 @@ const FRAUD_KINDS: TransactionKind[] = ['vehicle_registered', 'tax_paid', 'trans
 
 const accountAgeDays = async (wallet: string | undefined, at: Date): Promise<number> => {
   if (!wallet) return 365;
-  const user = await User.findOne({ walletAddress: wallet.toLowerCase() }).select('createdAt role').lean();
+  const [user] = await usersByWallets([wallet]);
   if (!user || user.role !== 'citizen') return 365; // staff and unknown wallets are not "new accounts"
   return Math.max(0, (at.getTime() - new Date(user.createdAt).getTime()) / DAY);
 };
@@ -85,10 +70,10 @@ const accountAgeDays = async (wallet: string | undefined, at: Date): Promise<num
 export const buildFeatures = async (info: TxInfo, at: Date): Promise<FraudFeatures> => {
   const actor = info.actor?.toLowerCase();
   const [events24, events7, transfers30, vehicle, accountAge, counterAge] = await Promise.all([
-    actor ? Transaction.countDocuments({ parties: actor, at: { $gte: new Date(at.getTime() - DAY), $lte: at } }) : 0,
-    actor ? Transaction.countDocuments({ parties: actor, at: { $gte: new Date(at.getTime() - 7 * DAY), $lte: at } }) : 0,
-    info.tokenId ? Transaction.countDocuments({ tokenId: info.tokenId, kind: 'transfer_requested', at: { $gte: new Date(at.getTime() - 30 * DAY), $lte: at } }) : 0,
-    info.tokenId ? Vehicle.findOne({ tokenId: info.tokenId }).select('registeredAt').lean() : null,
+    actor ? countWalletActivity(actor, new Date(at.getTime() - DAY), at) : 0,
+    actor ? countWalletActivity(actor, new Date(at.getTime() - 7 * DAY), at) : 0,
+    info.tokenId ? countTransferRequests(info.tokenId, new Date(at.getTime() - 30 * DAY), at) : 0,
+    info.tokenId ? findVehicle(info.tokenId) : null,
     accountAgeDays(actor, at),
     accountAgeDays(info.counterparty ?? actor, at),
   ]);
@@ -113,56 +98,44 @@ export const buildFeatures = async (info: TxInfo, at: Date): Promise<FraudFeatur
 const afterEvent = async (event: ChainEvent, ctx: HandlerContext, info: TxInfo) => {
   const parties = [...new Set([info.from, info.to, info.actor, info.counterparty].filter((w): w is string => Boolean(w)).map((w) => w.toLowerCase()))];
   const features = FRAUD_KINDS.includes(info.kind) ? await buildFeatures(info, ctx.at) : undefined;
-  const inserted = await Transaction.updateOne(
-    { txHash: event.transactionHash, logIndex: event.logIndex },
-    {
-      $setOnInsert: {
+  const inserted = await insertTransactionOnce({
+    kind: info.kind,
+    txHash: event.transactionHash,
+    logIndex: event.logIndex,
+    blockNumber: Number(event.blockNumber),
+    at: ctx.at,
+    tokenId: info.tokenId,
+    plate: info.plate,
+    fromWallet: info.from?.toLowerCase(),
+    toWallet: info.to?.toLowerCase(),
+    parties,
+    amountPkr: info.amountPkr,
+    amountWei: info.amountWei,
+    year: info.year,
+    detail: info.detail,
+    features,
+  });
+  if (!inserted) return; // this event was already processed
+
+  if (features && ctx.fraud) {
+    const history = await recentFeatures(ctx.at, 400);
+    const result = await ctx.fraud.score(info.kind, features, history);
+    await setFraudScore(event.transactionHash, event.logIndex, result.score);
+    if (result.flagged) {
+      await insertFraudAlertOnce({
         kind: info.kind,
         txHash: event.transactionHash,
         logIndex: event.logIndex,
-        blockNumber: Number(event.blockNumber),
-        at: ctx.at,
         tokenId: info.tokenId,
         plate: info.plate,
-        fromWallet: info.from?.toLowerCase(),
-        toWallet: info.to?.toLowerCase(),
-        parties,
-        amountPkr: info.amountPkr,
-        amountWei: info.amountWei,
-        year: info.year,
-        detail: info.detail,
+        subjectWallet: info.actor?.toLowerCase(),
+        score: result.score,
+        level: result.level,
+        reasons: result.reasons,
+        engine: result.engine,
         features,
-      },
-    },
-    { upsert: true },
-  );
-  if (inserted.upsertedCount === 0) return; // this event was already processed
-
-  if (features && ctx.fraud) {
-    const history = (await Transaction.find({ features: { $exists: true }, at: { $lt: ctx.at } }).sort({ at: -1 }).limit(400).select('features').lean()).map((t) => t.features as Partial<FraudFeatures>);
-    const result = await ctx.fraud.score(info.kind, features, history);
-    await Transaction.updateOne({ txHash: event.transactionHash, logIndex: event.logIndex }, { fraudScore: result.score });
-    if (result.flagged) {
-      await FraudAlert.updateOne(
-        { txHash: event.transactionHash, logIndex: event.logIndex },
-        {
-          $setOnInsert: {
-            kind: info.kind,
-            txHash: event.transactionHash,
-            logIndex: event.logIndex,
-            tokenId: info.tokenId,
-            plate: info.plate,
-            subjectWallet: info.actor?.toLowerCase(),
-            score: result.score,
-            level: result.level,
-            reasons: result.reasons,
-            engine: result.engine,
-            features,
-            at: ctx.at,
-          },
-        },
-        { upsert: true },
-      );
+        at: ctx.at,
+      });
       await notifyAdmins({
         kind: 'fraud_alert',
         title: `Suspicious ${info.kind.replace(/_/g, ' ')}${info.plate ? ` for ${info.plate}` : ''}`,
@@ -184,7 +157,7 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
   switch (event.eventName) {
     case 'InspectionApproved': {
       const inspectionId = lower(args.inspectionId);
-      const app = await Application.findOne({ inspectionId });
+      const app = await findApplicationByInspectionId(inspectionId);
       if (!app) {
         logger.warn({ inspectionId }, 'InspectionApproved for an unknown application');
         return;
@@ -194,19 +167,20 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
         return;
       }
       if (app.status === 'registered') return;
-      app.status = 'approved';
-      app.plate = String(args.plate); // the contract's copy is authoritative
-      app.approvalTxHash = event.transactionHash;
-      app.approvedAt = ctx.at;
-      app.set('rejectionReason', undefined);
-      await app.save();
-      await Appointment.updateOne({ application: app._id }, { status: 'completed' });
+      await updateApplication(app.id, {
+        status: 'approved',
+        plate: String(args.plate), // the contract's copy is authoritative
+        approvalTxHash: event.transactionHash,
+        approvedAt: ctx.at,
+        rejectionReason: undefined,
+      });
+      await completeAppointmentsForApplication(app.id);
       // The inspector has checked the applicant's CNIC in person (ER diagram: User.isVerified).
-      await User.updateOne({ walletAddress: app.applicantWallet }, { isVerified: true });
+      await markWalletVerified(app.applicantWallet);
       await afterEvent(event, ctx, { kind: 'inspection_approved', plate: String(args.plate), actor: lower(args.applicant), to: lower(args.applicant), detail: app.applicationId });
       await notifyWallets([app.applicantWallet], {
         kind: 'inspection_approved',
-        title: `${app.vehicle?.make ?? 'Your vehicle'} ${app.vehicle?.model ?? ''} passed inspection`.replace(/\s+/g, ' '),
+        title: `${app.vehicle.make} ${app.vehicle.model} passed inspection`.replace(/\s+/g, ' '),
         body: `Plate ${String(args.plate)} is reserved for you. Pay the registration fee to receive your certificate.`,
         link: `/applications/${app.applicationId}`,
         dedupeKey: `approved:${app.applicationId}`,
@@ -215,12 +189,13 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
     }
 
     case 'InspectionRevoked': {
-      const app = await Application.findOne({ inspectionId: lower(args.inspectionId) });
+      const app = await findApplicationByInspectionId(lower(args.inspectionId));
       if (!app || app.status !== 'approved') return;
-      app.status = 'rejected';
-      app.rejectionReason ??= 'The inspector withdrew the approval.';
-      app.set('plate', undefined);
-      await app.save();
+      await updateApplication(app.id, {
+        status: 'rejected',
+        rejectionReason: app.rejectionReason ?? 'The inspector withdrew the approval.',
+        plate: undefined,
+      });
       await afterEvent(event, ctx, { kind: 'inspection_revoked', actor: app.applicantWallet, to: app.applicantWallet, detail: app.applicationId });
       return;
     }
@@ -229,15 +204,15 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
       const tokenId = num(args.tokenId);
       const inspectionId = lower(args.inspectionId);
       const owner = lower(args.owner);
-      const app = await Application.findOne({ inspectionId });
-      const ownerUser = await User.findOne({ walletAddress: owner }).select('fullName').lean();
+      const app = await findApplicationByInspectionId(inspectionId);
+      const [ownerUser] = await usersByWallets([owner]);
 
-      if (!(await Vehicle.exists({ tokenId }))) {
+      if (!(await vehicleExists(tokenId))) {
         const onChain = await ctx.chain.readVehicle(tokenId);
-        await Vehicle.create({
+        await createVehicle({
           tokenId,
           inspectionId,
-          application: app?._id,
+          applicationId: app?.id,
           plate: String(args.plate),
           ownerWallet: owner,
           ownerName: ownerUser?.fullName,
@@ -246,32 +221,27 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
           modelYear: onChain.modelYear,
           engineCC: onChain.engineCC,
           vehicleClass: onChain.vehicleClass,
-          color: app?.vehicle?.color,
-          fuelType: app?.vehicle?.fuelType,
-          isVerified: true,
-          status: 'Active',
+          color: app?.vehicle.color,
+          fuelType: app?.vehicle.fuelType,
           registeredYear: onChain.registeredYear,
           registeredAt: ctx.at,
           registrationTxHash: event.transactionHash,
           registrationFeeWei: String(args.feeWei),
-          history: [{ kind: 'registered', to: owner, txHash: event.transactionHash, blockNumber: Number(event.blockNumber), at: ctx.at }],
+          blockNumber: Number(event.blockNumber),
         });
         ctx.onRegistered?.(tokenId);
       }
 
-      await OwnershipHistory.updateOne(
-        { tokenId, startTxHash: event.transactionHash },
-        { $setOnInsert: { tokenId, plate: String(args.plate), ownerWallet: owner, owner: (await User.findOne({ walletAddress: owner }).select('_id').lean())?._id, ownerName: ownerUser?.fullName, startDate: ctx.at, startTxHash: event.transactionHash } },
-        { upsert: true },
-      );
+      await openOwnership({ tokenId, plate: String(args.plate), ownerWallet: owner, ownerId: ownerUser?.id, ownerName: ownerUser?.fullName, startDate: ctx.at, startTxHash: event.transactionHash });
 
       if (app && app.status !== 'registered') {
-        app.status = 'registered';
-        app.tokenId = tokenId;
-        app.registrationTxHash = event.transactionHash;
-        app.registeredAt = ctx.at;
-        app.registrationYear = ctx.at.getUTCFullYear();
-        await app.save();
+        await updateApplication(app.id, {
+          status: 'registered',
+          tokenId,
+          registrationTxHash: event.transactionHash,
+          registeredAt: ctx.at,
+          registrationYear: ctx.at.getUTCFullYear(),
+        });
       }
       await afterEvent(event, ctx, { kind: 'vehicle_registered', tokenId, plate: String(args.plate), actor: owner, to: owner, amountWei: String(args.feeWei), amountPkr: app?.totalFeePkr ?? undefined });
       await notifyWallets([owner], {
@@ -288,12 +258,9 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
       const tokenId = num(args.tokenId);
       const year = num(args.year);
       const payer = lower(args.payer);
-      await Vehicle.updateOne(
-        { tokenId, 'taxPayments.year': { $ne: year } },
-        { $push: { taxPayments: { year, amountPkr: num(args.amountPkr), amountWei: String(args.amountWei), payer, txHash: event.transactionHash, paidAt: ctx.at } } },
-      );
+      await addTaxPayment(tokenId, { year, amountPkr: num(args.amountPkr), amountWei: String(args.amountWei), payer, txHash: event.transactionHash, paidAt: ctx.at });
       await pushHistory(tokenId, { kind: 'tax_paid', detail: `Tax for ${year}`, from: payer }, event, ctx.at);
-      const vehicle = await Vehicle.findOne({ tokenId }).select('plate').lean();
+      const vehicle = await findVehicle(tokenId);
       await afterEvent(event, ctx, { kind: 'tax_paid', tokenId, plate: vehicle?.plate, actor: payer, from: payer, amountPkr: num(args.amountPkr), amountWei: String(args.amountWei), year, detail: `Tax for ${year}` });
       await notifyWallets([payer], {
         kind: 'tax_paid',
@@ -309,16 +276,15 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
       const tokenId = num(args.tokenId);
       const from = lower(args.from);
       const to = lower(args.to);
-      const vehicle = await Vehicle.findOne({ tokenId }).select('plate').lean();
-      if (!(await Transfer.exists({ requestTxHash: event.transactionHash }))) {
+      const vehicle = await findVehicle(tokenId);
+      if (!(await transferRequestExists(event.transactionHash))) {
         const sequence = await nextSequence(`transfer-${ctx.at.getUTCFullYear()}`);
-        await Transfer.create({
+        await createTransfer({
           transferId: `TRF-${ctx.at.getUTCFullYear()}-${String(sequence).padStart(5, '0')}`,
           tokenId,
           plate: vehicle?.plate ?? `#${tokenId}`,
           fromWallet: from,
           toWallet: to,
-          state: 'requested',
           requestTxHash: event.transactionHash,
           requestedAt: ctx.at,
         });
@@ -331,8 +297,8 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
 
     case 'TransferApproved': {
       const tokenId = num(args.tokenId);
-      const transfer = await Transfer.findOneAndUpdate({ tokenId, state: 'requested' }, { state: 'approved', approveTxHash: event.transactionHash }, { sort: { requestedAt: -1 }, new: true });
-      const current = transfer ?? (await Transfer.findOne({ tokenId }).sort({ requestedAt: -1 }));
+      const transfer = await advanceTransfer(tokenId, ['requested'], { state: 'approved', approveTxHash: event.transactionHash });
+      const current = transfer ?? (await latestTransfer(tokenId));
       await afterEvent(event, ctx, { kind: 'transfer_approved', tokenId, plate: current?.plate, from: current?.fromWallet, to: current?.toWallet });
       await notifyWallets([current?.toWallet], { kind: 'transfer_approved', title: `Transfer of ${current?.plate ?? `#${tokenId}`} approved`, body: 'Pay the transfer fee to complete it.', link: '/transfers', dedupeKey: `trf-appr-b:${event.transactionHash}` });
       await notifyWallets([current?.fromWallet], { kind: 'transfer_approved', title: `Transfer of ${current?.plate ?? `#${tokenId}`} approved`, body: 'Waiting for the buyer to complete it.', link: `/vehicles/${tokenId}`, dedupeKey: `trf-appr-s:${event.transactionHash}` });
@@ -341,11 +307,7 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
 
     case 'TransferCancelled': {
       const tokenId = num(args.tokenId);
-      const transfer = await Transfer.findOneAndUpdate(
-        { tokenId, state: { $in: ['requested', 'approved'] } },
-        { state: 'cancelled', cancelTxHash: event.transactionHash, cancelledBy: lower(args.cancelledBy), settledAt: ctx.at },
-        { sort: { requestedAt: -1 }, new: true },
-      );
+      const transfer = await advanceTransfer(tokenId, ['requested', 'approved'], { state: 'cancelled', cancelTxHash: event.transactionHash, cancelledBy: lower(args.cancelledBy), settledAt: ctx.at });
       await afterEvent(event, ctx, { kind: 'transfer_cancelled', tokenId, plate: transfer?.plate, actor: lower(args.cancelledBy), from: transfer?.fromWallet, to: transfer?.toWallet });
       await notifyWallets([transfer?.fromWallet, transfer?.toWallet], { kind: 'transfer_cancelled', title: `Transfer of ${transfer?.plate ?? `#${tokenId}`} was cancelled`, link: '/transfers', dedupeKey: `trf-cancel:${event.transactionHash}` });
       return;
@@ -356,21 +318,21 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
       const from = lower(args.from);
       const to = lower(args.to);
       const fees = await ctx.chain.fees().catch(() => undefined);
-      const transfer = await Transfer.findOneAndUpdate(
-        { tokenId, state: 'approved' },
-        { state: 'completed', completeTxHash: event.transactionHash, feeWei: String(args.feeWei), transferFeePkr: fees?.transferFeePkr, settledAt: ctx.at },
-        { sort: { requestedAt: -1 }, new: true },
-      );
-      const buyer = await User.findOne({ walletAddress: to }).select('_id fullName').lean();
-      await pushHistory(tokenId, { kind: 'transferred', from, to }, event, ctx.at, { $set: { ownerWallet: to, ownerName: buyer?.fullName } });
+      const transfer = await advanceTransfer(tokenId, ['approved'], {
+        state: 'completed',
+        completeTxHash: event.transactionHash,
+        feeWei: String(args.feeWei),
+        transferFeePkr: fees?.transferFeePkr,
+        settledAt: ctx.at,
+      });
+      const [buyer] = await usersByWallets([to]);
+      if (await pushHistory(tokenId, { kind: 'transferred', from, to }, event, ctx.at)) {
+        await updateVehicle(tokenId, { ownerWallet: to, ownerName: buyer?.fullName });
+      }
       // Close the seller's period of ownership and open the buyer's (ER diagram: OwnershipHistory).
-      await OwnershipHistory.updateOne({ tokenId, endDate: { $exists: false }, ownerWallet: from }, { endDate: ctx.at, endTxHash: event.transactionHash });
-      const vehicle = await Vehicle.findOne({ tokenId }).select('plate').lean();
-      await OwnershipHistory.updateOne(
-        { tokenId, startTxHash: event.transactionHash },
-        { $setOnInsert: { tokenId, plate: vehicle?.plate ?? transfer?.plate ?? `#${tokenId}`, ownerWallet: to, owner: buyer?._id, ownerName: buyer?.fullName, startDate: ctx.at, startTxHash: event.transactionHash } },
-        { upsert: true },
-      );
+      await closeOwnership(tokenId, from, ctx.at, event.transactionHash);
+      const vehicle = await findVehicle(tokenId);
+      await openOwnership({ tokenId, plate: vehicle?.plate ?? transfer?.plate ?? `#${tokenId}`, ownerWallet: to, ownerId: buyer?.id, ownerName: buyer?.fullName, startDate: ctx.at, startTxHash: event.transactionHash });
       await afterEvent(event, ctx, { kind: 'transfer_completed', tokenId, plate: vehicle?.plate, actor: to, counterparty: from, from, to, amountWei: String(args.feeWei), amountPkr: fees?.transferFeePkr });
       await notifyWallets([from, to], { kind: 'transfer_completed', title: `Ownership of ${vehicle?.plate ?? `#${tokenId}`} has changed`, body: 'The transfer is complete and recorded on the blockchain.', link: `/vehicles/${tokenId}`, dedupeKey: `trf-done:${event.transactionHash}` });
       return;
@@ -380,8 +342,10 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
       const tokenId = num(args.tokenId);
       const status = VEHICLE_STATUSES[num(args.status)] ?? 'Active';
       const reason = String(args.reason ?? '');
-      await pushHistory(tokenId, { kind: 'status_changed', detail: `${status}${reason ? `: ${reason}` : ''}` }, event, ctx.at, { $set: { status, statusReason: reason || undefined } });
-      const vehicle = await Vehicle.findOne({ tokenId }).select('plate ownerWallet').lean();
+      if (await pushHistory(tokenId, { kind: 'status_changed', detail: `${status}${reason ? `: ${reason}` : ''}` }, event, ctx.at)) {
+        await updateVehicle(tokenId, { status, statusReason: reason || undefined });
+      }
+      const vehicle = await findVehicle(tokenId);
       await afterEvent(event, ctx, { kind: 'vehicle_status', tokenId, plate: vehicle?.plate, to: vehicle?.ownerWallet, detail: `${status}${reason ? `: ${reason}` : ''}` });
       await notifyWallets([vehicle?.ownerWallet], { kind: 'vehicle_status', title: `${vehicle?.plate ?? `#${tokenId}`} is now ${status.toLowerCase()}`, body: reason || undefined, link: `/vehicles/${tokenId}`, dedupeKey: `status:${event.transactionHash}` });
       return;
@@ -390,7 +354,9 @@ export const handleEvent = async (event: ChainEvent, ctx: HandlerContext): Promi
     case 'MetadataUpdate': {
       const tokenId = num(args._tokenId);
       const uri = await ctx.chain.tokenURI(tokenId).catch(() => undefined);
-      await pushHistory(tokenId, { kind: 'metadata_set', detail: uri }, event, ctx.at, uri ? { $set: { metadataUri: uri } } : {});
+      if (await pushHistory(tokenId, { kind: 'metadata_set', detail: uri }, event, ctx.at) && uri) {
+        await updateVehicle(tokenId, { metadataUri: uri });
+      }
       return;
     }
 

@@ -5,17 +5,12 @@ import type { AppDeps } from '../../deps.ts';
 import { validate } from '../../lib/validate.ts';
 import { notFound, unavailable } from '../../lib/errors.ts';
 import { requireAuth } from '../../auth/session.ts';
-import { CatalogVehicle } from '../../models/CatalogVehicle.ts';
-import { Application } from '../../models/Application.ts';
+import { findCatalogVehicle } from '../../repos/catalog.ts';
+import { chassisHasActiveApplication } from '../../repos/applications.ts';
 
 /** Is this chassis already registered, or part of an application in progress? */
 export const chassisInUse = async (deps: AppDeps, chassisNumber: string, exceptApplicationId?: string) => {
-  const active = await Application.exists({
-    'vehicle.chassisNumber': chassisNumber,
-    status: { $in: ['submitted', 'approved', 'registered'] },
-    ...(exceptApplicationId ? { applicationId: { $ne: exceptApplicationId } } : {}),
-  });
-  if (active) return true;
+  if (await chassisHasActiveApplication(chassisNumber, exceptApplicationId)) return true;
   if (!deps.chain.isConfigured()) throw unavailable('The blockchain network is not available. Please try again shortly.');
   // SRS use case 4.6.3: "Blockchain network must be available."
   return !(await deps.chain.isChassisAvailable(serialHash(chassisNumber)).catch(() => {
@@ -33,7 +28,7 @@ export const catalogRouter = (deps: AppDeps) => {
     validate({ params: z.object({ chassisNumber: z.string().min(5).max(30).transform(normalizeSerial) }) }),
     async (req, res) => {
       const chassisNumber: string = req.valid.params.chassisNumber;
-      const record = await CatalogVehicle.findOne({ chassisNumber }).lean();
+      const record = await findCatalogVehicle(chassisNumber);
       if (!record) throw notFound('No vehicle with this chassis number in the catalog');
       res.json({
         vehicle: {

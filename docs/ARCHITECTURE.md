@@ -13,7 +13,7 @@ flowchart LR
   subgraph Server
     A[API<br/>Express + Zod]
     I[Chain indexer]
-    DB[(MongoDB<br/>taxtron_v2)]
+    DB[(PostgreSQL<br/>local or Supabase)]
   end
   C[[TaxTronRegistry<br/>contract]]
   P[(IPFS / Pinata)]
@@ -37,9 +37,9 @@ flowchart LR
 
 | Fact | Written by | Stored in |
 |---|---|---|
-| Citizen identity (name, CNIC, email, phone) | API, after the wallet proves ownership | MongoDB only |
-| Application, appointment, inspector notes | API | MongoDB only |
-| Approval + reserved plate | Inspector's wallet → `approveInspection` | Contract (indexer mirrors to MongoDB) |
+| Citizen identity (name, CNIC, email, phone) | API, after the wallet proves ownership | PostgreSQL only |
+| Application, appointment, inspector notes | API | PostgreSQL only |
+| Approval + reserved plate | Inspector's wallet → `approveInspection` | Contract (indexer mirrors to PostgreSQL) |
 | Registration + certificate NFT | Citizen's wallet → `payRegistrationFee` | Contract |
 | Annual tax payment | Owner's wallet → `payTax` | Contract |
 | Transfer request / approval / completion | Seller → admin → buyer wallets | Contract |
@@ -95,4 +95,4 @@ For each contract event the indexer also writes a `Transaction` row (the admin's
 | API | 4000 |
 | Local chain (Anvil, chain ID 31337) | 8545 |
 | Fraud-detection service (Python) | 8001 |
-| MongoDB | 27017 |
+| PostgreSQL | 5432 |

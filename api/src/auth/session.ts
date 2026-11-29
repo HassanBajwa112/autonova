@@ -2,7 +2,7 @@ import type { CookieOptions, RequestHandler, Response } from 'express';
 import { SignJWT, jwtVerify } from 'jose';
 import type { UserRole } from '@taxtron/shared';
 import type { Config } from '../config.ts';
-import { User, type UserDoc } from '../models/User.ts';
+import { findUserById, type User } from '../repos/users.ts';
 import { forbidden, unauthorized } from '../lib/errors.ts';
 
 export const SESSION_COOKIE = 'taxtron_session';
@@ -11,13 +11,13 @@ const AUDIENCE = 'taxtron-web';
 
 declare module 'express-serve-static-core' {
   interface Request {
-    user?: UserDoc;
+    user?: User;
   }
 }
 
 export interface SessionTools {
   /** Sign the user in by setting an httpOnly session cookie. */
-  startSession(res: Response, user: UserDoc): Promise<void>;
+  startSession(res: Response, user: Pick<User, 'id' | 'role'>): Promise<void>;
   endSession(res: Response): void;
   /** Short-lived proof that the caller controls a wallet, used to finish registration. */
   signWalletProof(address: string): Promise<string>;
@@ -78,7 +78,7 @@ export const createSessionTools = (config: Config): SessionTools => {
         if (payload.typ !== 'session' || !payload.sub) return next();
         // Re-read the user every request, so a deactivation or role change applies immediately
         // rather than when the token expires.
-        const user = await User.findById(payload.sub);
+        const user = await findUserById(payload.sub);
         if (user?.isActive) req.user = user;
       } catch {
         // Invalid or expired token: treat as signed out.

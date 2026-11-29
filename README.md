@@ -6,11 +6,11 @@ Blockchain-based vehicle registration and taxation. Citizens register vehicles, 
 
 ## Quick start
 
-Needs Node 22, MongoDB, Foundry, Python 3 and MetaMask:
+Needs Node 22, PostgreSQL, Foundry, Python 3 and MetaMask:
 
 ```bash
-brew install node@22 mongodb-community foundry
-brew services start mongodb-community
+brew install node@22 postgresql@17 foundry
+brew services start postgresql@17
 ```
 
 ```bash
@@ -52,7 +52,7 @@ npm run typecheck
 
 The first time you run browser tests: `npm run install-browsers -w e2e`.
 
-CI (`.github/workflows/ci.yml`) runs contract tests, coverage and Slither; API tests against MongoDB; web typecheck, tests and build; the Playwright suite; and a dependency audit.
+CI (`.github/workflows/ci.yml`) runs contract tests, coverage and Slither; API tests against PostgreSQL; web typecheck, tests and build; the Playwright suite; and a dependency audit.
 
 ## Web app
 
@@ -60,6 +60,7 @@ React 19 · TypeScript · Vite · TanStack Query · wagmi + viem · Tailwind CSS
 
 - **Design system** in `web/src/components/ui/`: semantic colour tokens (`web/src/styles.css`) with light and dark themes checked for WCAG 2.2 AA by axe in the browser tests.
 - **Imagery** in `web/public/img/` (about 100 KB in all): decorative photos, no hand-drawn art. Generated with Higgsfield (GPT Image 2.6, 7 credits): a misty highway behind the home hero, light and dark glass banners for dashboard and console headers, and a blank number plate on the Verify page. Generated with Magnific's free tier: the studio car (home hero and splash), the dawn skyline along the bottom of every page, and the empty-garage photo for empty states. All are `alt=""` or CSS backgrounds with a scrim, so text contrast never depends on them.
+- **Hosting**: Vercel (web app and API as one serverless function), Supabase (PostgreSQL) and the Sepolia testnet. See `docs/DEPLOY.md` and `docs/DATABASE.md`.
 - **Motion** in `web/src/motion/`: [Motion](https://motion.dev) (tree-shaken `LazyMotion`) for page transitions, scroll reveals, popups and count-ups; CSS for the drifting glass background, car animations, shimmer loading and click ripples; `canvas-confetti` for success moments. Everything honours `prefers-reduced-motion` (no splash, ripples or confetti; content renders in its final state). `e2e/tests/motion.spec.ts` covers both modes.
 - **Wallet handling** in `web/src/wallet/`: MetaMask discovered with EIP-6963, a gate that explains exactly what to fix (install, connect, network, account), and transactions that are simulated first and then shown in plain stages.
 - **No secrets in the browser.** Sessions are httpOnly cookies, and IPFS and AI calls go through the API.

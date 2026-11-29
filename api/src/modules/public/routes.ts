@@ -1,11 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import mongoose from 'mongoose';
 import { normalizePlate } from '@taxtron/shared';
 import type { AppDeps } from '../../deps.ts';
 import { validate } from '../../lib/validate.ts';
 import { notFound } from '../../lib/errors.ts';
-import { Vehicle } from '../../models/Vehicle.ts';
+import { sql } from '../../db/client.ts';
+import { findVehicleByPlate } from '../../repos/vehicles.ts';
 import type { IndexerStatus } from '../../chain/indexer.ts';
 
 const shortWallet = (wallet: string) => `${wallet.slice(0, 6)}…${wallet.slice(-4)}`;
@@ -14,7 +14,7 @@ const shortWallet = (wallet: string) => `${wallet.slice(0, 6)}…${wallet.slice(
 export const healthRouter = (deps: AppDeps, indexerStatus: () => IndexerStatus) => {
   const router = Router();
   router.get('/health', async (_req, res) => {
-    const db = mongoose.connection.readyState === 1;
+    const db = await sql`select 1`.then(() => true).catch(() => false);
     let chain = false;
     if (deps.chain.isConfigured()) chain = await deps.chain.currentYear().then(() => true).catch(() => false);
     res.status(db ? 200 : 503).json({ ok: db && chain, db, chain, uptimeSeconds: Math.round(process.uptime()), indexer: indexerStatus() });
@@ -41,7 +41,7 @@ export const publicRouter = (deps: AppDeps) => {
     '/verify/:plate',
     validate({ params: z.object({ plate: z.string().min(3).max(15).transform(normalizePlate) }) }),
     async (req, res) => {
-      const vehicle = await Vehicle.findOne({ plate: req.valid.params.plate }).lean();
+      const vehicle = await findVehicleByPlate(req.valid.params.plate);
       if (!vehicle) throw notFound('No registered vehicle with this plate');
       const year = deps.chain.isConfigured() ? await deps.chain.currentYear() : new Date().getUTCFullYear();
       res.json({

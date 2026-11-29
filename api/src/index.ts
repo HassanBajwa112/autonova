@@ -1,4 +1,4 @@
-import mongoose from 'mongoose';
+import { connectDb, disconnectDb } from './db/client.ts';
 import { loadConfig } from './config.ts';
 import { logger } from './logger.ts';
 import { createApp } from './app.ts';
@@ -12,8 +12,8 @@ import { runTaxReminders } from './modules/notifications/deadlines.ts';
 
 const main = async () => {
   const config = loadConfig();
-  await mongoose.connect(config.mongoUri);
-  logger.info('Connected to MongoDB');
+  connectDb(config.databaseUrl);
+  logger.info('Connected to PostgreSQL');
 
   const chain = createChainService(config);
   if (!chain.isConfigured()) {
@@ -59,7 +59,7 @@ const main = async () => {
     indexer.stop();
     clearInterval(reminderTimer);
     server.close();
-    await mongoose.disconnect();
+    await disconnectDb();
     process.exit(0);
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));

@@ -9,10 +9,11 @@
  * Their password is SEED_STAFF_PASSWORD from api/.env.
  */
 import { readFileSync } from 'node:fs';
-import mongoose from 'mongoose';
 import { classForBodyType, normalizeSerial, type FuelType } from '@taxtron/shared';
-import { User } from '../src/models/User.ts';
-import { CatalogVehicle } from '../src/models/CatalogVehicle.ts';
+import { connectDb, disconnectDb } from '../src/db/client.ts';
+import { ensureLocalDatabase, migrate } from '../src/db/migrate.ts';
+import { upsertCatalogVehicles } from '../src/repos/catalog.ts';
+import { upsertStaff } from '../src/repos/users.ts';
 import { hashPassword } from '../src/lib/password.ts';
 
 const STAFF = [
@@ -50,41 +51,32 @@ const main = async () => {
   if (!password || password.length < 12) {
     throw new Error('Set SEED_STAFF_PASSWORD (12+ characters) in api/.env before seeding.');
   }
-  await mongoose.connect(process.env.MONGO_URI ?? 'mongodb://127.0.0.1:27017/taxtron_v2');
+  const url = process.env.DATABASE_URL ?? 'postgres://127.0.0.1:5432/autonova_dev';
+  await ensureLocalDatabase(url);
+  const sql = connectDb(url, { max: 2 });
+  await migrate(sql); // make sure the tables exist before seeding
 
   const passwordHash = await hashPassword(password);
   for (const staff of STAFF) {
-    await User.updateOne(
-      { email: staff.email },
-      { $set: { ...staff, passwordHash, isActive: true } },
-      { upsert: true },
-    );
+    await upsertStaff({ ...staff, passwordHash });
     console.log(`  staff   ${staff.role.padEnd(9)} ${staff.email}`);
   }
 
   const rows = JSON.parse(readFileSync(new URL('./catalog-seed.json', import.meta.url), 'utf8')) as CatalogSeed[];
-  const result = await CatalogVehicle.bulkWrite(
+  const result = await upsertCatalogVehicles(
     rows.map((row) => ({
-      updateOne: {
-        filter: { chassisNumber: normalizeSerial(row.chassisNumber) },
-        update: {
-          $set: {
-            ...row,
-            chassisNumber: normalizeSerial(row.chassisNumber),
-            engineNumber: normalizeSerial(row.engineNumber),
-            vehicleClass: classForBodyType(row.bodyType),
-          },
-        },
-        upsert: true,
-      },
+      ...row,
+      chassisNumber: normalizeSerial(row.chassisNumber),
+      engineNumber: normalizeSerial(row.engineNumber),
+      vehicleClass: classForBodyType(row.bodyType),
     })),
   );
-  console.log(`  catalog ${rows.length} vehicles (${result.upsertedCount} new, ${result.modifiedCount} updated)`);
-  await mongoose.disconnect();
+  console.log(`  catalog ${rows.length} vehicles (${result.inserted} new, ${result.updated} updated)`);
+  await disconnectDb();
 };
 
 main().catch(async (error) => {
   console.error(error instanceof Error ? error.message : error);
-  await mongoose.disconnect();
+  await disconnectDb();
   process.exit(1);
 });

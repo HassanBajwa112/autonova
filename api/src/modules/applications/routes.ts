@@ -14,11 +14,25 @@ import { validate } from '../../lib/validate.ts';
 import { badRequest, conflict, notFound } from '../../lib/errors.ts';
 import { choosePlate } from '../../lib/plates.ts';
 import { isStaff, requireAuth, requireRole } from '../../auth/session.ts';
-import { Application, type ApplicationDoc } from '../../models/Application.ts';
-import { Appointment } from '../../models/Appointment.ts';
-import { CatalogVehicle } from '../../models/CatalogVehicle.ts';
-import { nextSequence } from '../../models/Counter.ts';
-import { User } from '../../models/User.ts';
+import {
+  attachApplication,
+  createAppointment,
+  completeAppointmentsForApplication,
+  deleteAppointment,
+  deleteAppointmentsForApplication,
+} from '../../repos/appointments.ts';
+import {
+  createApplication,
+  deleteApplication,
+  findApplication,
+  listApplicationsForStaff,
+  listApplicationsOf,
+  updateApplication,
+  type Application,
+} from '../../repos/applications.ts';
+import { findCatalogVehicle } from '../../repos/catalog.ts';
+import { nextSequence } from '../../repos/counters.ts';
+import { isUniqueViolation } from '../../db/client.ts';
 import { chassisInUse } from '../catalog/routes.ts';
 import { dateProblem, SLOT_TIMES } from '../appointments/slots.ts';
 
@@ -42,8 +56,8 @@ const CreateApplication = z.object({
 
 const idParam = z.object({ applicationId: z.string().regex(/^APP-\d{4}-\d{5,}$/) });
 
-export const serializeApplication = (app: ApplicationDoc, opts: { includeApplicant?: boolean } = {}) => {
-  const applicant = app.populated('applicant') ? (app.applicant as unknown as Record<string, unknown>) : null;
+export const serializeApplication = (app: Application, opts: { includeApplicant?: boolean } = {}) => {
+  const { applicant } = app;
   return {
     applicationId: app.applicationId,
     inspectionId: app.inspectionId,
@@ -62,18 +76,7 @@ export const serializeApplication = (app: ApplicationDoc, opts: { includeApplica
     registeredAt: app.registeredAt ?? null,
     applicantWallet: app.applicantWallet,
     createdAt: app.createdAt,
-    ...(opts.includeApplicant && applicant
-      ? {
-          applicant: {
-            id: String(applicant._id),
-            fullName: applicant.fullName,
-            fatherName: applicant.fatherName ?? null,
-            cnic: applicant.cnic,
-            email: applicant.email,
-            phone: applicant.phone ?? null,
-          },
-        }
-      : {}),
+    ...(opts.includeApplicant ? { applicant } : {}),
   };
 };
 
@@ -81,7 +84,7 @@ export const applicationsRouter = (deps: AppDeps) => {
   const router = Router();
 
   const load = async (applicationId: string) => {
-    const app = await Application.findOne({ applicationId }).populate('applicant');
+    const app = await findApplication(applicationId);
     if (!app) throw notFound('Application');
     return app;
   };
@@ -109,7 +112,7 @@ export const applicationsRouter = (deps: AppDeps) => {
       engineNumber: input.engineNumber,
     };
     if (input.source === 'catalog') {
-      const record = await CatalogVehicle.findOne({ chassisNumber: input.chassisNumber }).lean();
+      const record = await findCatalogVehicle(input.chassisNumber);
       if (!record) throw badRequest('This chassis number is not in the catalog. Enter the details manually.');
       vehicle = {
         make: record.make,
@@ -131,9 +134,9 @@ export const applicationsRouter = (deps: AppDeps) => {
 
     let appointment;
     try {
-      appointment = await Appointment.create({ ...input.appointment, bookedBy: user._id });
+      appointment = await createAppointment({ ...input.appointment, bookedBy: user.id });
     } catch (error) {
-      if ((error as { code?: number }).code === 11000) {
+      if (isUniqueViolation(error)) {
         throw conflict('That time slot was just taken. Please pick another.');
       }
       throw error;
@@ -142,27 +145,26 @@ export const applicationsRouter = (deps: AppDeps) => {
     try {
       const sequence = await nextSequence(`application-${currentYear}`);
       const applicationId = `APP-${currentYear}-${String(sequence).padStart(5, '0')}`;
-      const app = await Application.create({
+      const app = await createApplication({
         applicationId,
         inspectionId: inspectionIdFor(applicationId),
-        applicant: user._id,
+        applicantId: user.id,
         applicantWallet: user.walletAddress,
         totalFeePkr: (await deps.chain.fees().catch(() => undefined))?.registrationFeePkr,
         vehicle,
         source: input.source,
         appointment: input.appointment,
       });
-      appointment.application = app._id;
-      await appointment.save();
+      await attachApplication(appointment.id, app.id);
       res.status(201).json({ application: serializeApplication(app) });
     } catch (error) {
-      await appointment.deleteOne(); // free the slot if the application could not be saved
+      await deleteAppointment(appointment.id); // free the slot if the application could not be saved
       throw error;
     }
   });
 
   router.get('/mine', requireAuth, async (req, res) => {
-    const apps = await Application.find({ applicant: req.user!._id }).sort({ createdAt: -1 });
+    const apps = await listApplicationsOf(req.user!.id);
     res.json({ applications: apps.map((app) => serializeApplication(app)) });
   });
 
@@ -178,19 +180,7 @@ export const applicationsRouter = (deps: AppDeps) => {
     }),
     async (req, res) => {
       const { status, q } = req.valid.query as { status?: string; q?: string };
-      const filter: Record<string, unknown> = {};
-      if (status) filter.status = status;
-      if (q) {
-        const pattern = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-        const users = await User.find({ $or: [{ fullName: pattern }, { cnic: pattern }] }).select('_id').lean();
-        filter.$or = [
-          { applicationId: pattern },
-          { plate: pattern },
-          { 'vehicle.chassisNumber': pattern },
-          { applicant: { $in: users.map((u) => u._id) } },
-        ];
-      }
-      const apps = await Application.find(filter).sort({ createdAt: -1 }).limit(200).populate('applicant');
+      const apps = await listApplicationsForStaff({ status, q });
       res.json({ applications: apps.map((app) => serializeApplication(app, { includeApplicant: true })) });
     },
   );
@@ -198,20 +188,19 @@ export const applicationsRouter = (deps: AppDeps) => {
   router.get('/:applicationId', requireAuth, validate({ params: idParam }), async (req, res) => {
     const app = await load(req.valid.params.applicationId);
     const staff = isStaff(req.user!.role);
-    const applicantId = String((app.applicant as unknown as { _id: unknown })._id);
-    if (!staff && applicantId !== req.user!.id) throw notFound('Application');
+    if (!staff && app.applicantId !== req.user!.id) throw notFound('Application');
     res.json({ application: serializeApplication(app, { includeApplicant: staff }) });
   });
 
   /** Citizen: withdraw an application before it is reviewed, freeing the appointment slot. */
   router.delete('/:applicationId', requireRole('citizen'), validate({ params: idParam }), async (req, res) => {
     const app = await load(req.valid.params.applicationId);
-    if (String((app.applicant as unknown as { _id: unknown })._id) !== req.user!.id) throw notFound('Application');
+    if (app.applicantId !== req.user!.id) throw notFound('Application');
     if (app.status !== 'submitted' || app.plate) {
       throw conflict('This application is already being processed and can no longer be withdrawn.');
     }
-    await Appointment.deleteOne({ application: app._id });
-    await app.deleteOne();
+    await deleteAppointmentsForApplication(app.id);
+    await deleteApplication(app.id);
     res.status(204).end();
   });
 
@@ -236,7 +225,7 @@ export const applicationsRouter = (deps: AppDeps) => {
       }
       const app = await load(req.valid.params.applicationId);
       if (app.status !== 'submitted') throw conflict(`This application is already ${app.status}.`);
-      const vehicle = app.vehicle!;
+      const vehicle = app.vehicle;
       if (await chassisInUse(deps, vehicle.chassisNumber, app.applicationId)) {
         throw conflict('This chassis number is already registered or under another application.');
       }
@@ -246,13 +235,11 @@ export const applicationsRouter = (deps: AppDeps) => {
         body.plate || !app.plate
           ? await choosePlate(deps.chain, app.applicationId, body.plate, deps.config.platePrefix)
           : app.plate;
-      app.plate = plate;
-      if (body.notes !== undefined) app.inspectorNotes = body.notes;
-      app.reviewedBy = req.user!._id;
-      await app.save();
+      await updateApplication(app.id, { plate, reviewedBy: req.user!.id, ...(body.notes !== undefined ? { inspectorNotes: body.notes } : {}) });
+      const reserved = (await findApplication(app.applicationId))!;
 
       res.json({
-        application: serializeApplication(app, { includeApplicant: true }),
+        application: serializeApplication(reserved, { includeApplicant: true }),
         transaction: {
           chainId: deps.chain.chainId,
           address: deps.chain.registryAddress,
@@ -287,13 +274,9 @@ export const applicationsRouter = (deps: AppDeps) => {
         throw conflict('This application is approved on the blockchain. Revoke the approval with your wallet instead.');
       }
       if (app.status !== 'submitted') throw conflict(`This application is already ${app.status}.`);
-      app.status = 'rejected';
-      app.rejectionReason = req.valid.body.reason;
-      app.reviewedBy = req.user!._id;
-      app.set('plate', undefined);
-      await app.save();
-      await Appointment.updateOne({ application: app._id }, { status: 'completed' });
-      res.json({ application: serializeApplication(app, { includeApplicant: true }) });
+      await updateApplication(app.id, { status: 'rejected', rejectionReason: req.valid.body.reason, reviewedBy: req.user!.id, plate: undefined });
+      await completeAppointmentsForApplication(app.id);
+      res.json({ application: serializeApplication((await findApplication(app.applicationId))!, { includeApplicant: true }) });
     },
   );
 

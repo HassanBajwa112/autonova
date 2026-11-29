@@ -8,8 +8,8 @@ import { validate } from '../../lib/validate.ts';
 import { conflict, unauthorized } from '../../lib/errors.ts';
 import { hashPassword, verifyPassword } from '../../lib/password.ts';
 import { requireAuth } from '../../auth/session.ts';
-import { Nonce } from '../../models/Nonce.ts';
-import { User, toSelf } from '../../models/User.ts';
+import { createNonce, deleteNonces, recentNonces } from '../../repos/chain.ts';
+import { createUser, findUserByWallet, findUserClash, findUserForLogin, recordLogin, toSelf } from '../../repos/users.ts';
 import { authLimiter } from '../../lib/rateLimit.ts';
 
 const address = z
@@ -36,7 +36,7 @@ export const authRouter = ({ config, sessions }: AppDeps) => {
     const wallet: string = req.valid.query.address;
     const nonce = randomBytes(16).toString('hex');
     const issuedAt = new Date().toISOString();
-    await Nonce.create({ address: wallet, nonce, issuedAt });
+    await createNonce({ address: wallet, nonce, issuedAt });
     res.json({ message: messageFor(wallet, nonce, issuedAt) });
   });
 
@@ -50,7 +50,7 @@ export const authRouter = ({ config, sessions }: AppDeps) => {
     validate({ body: z.object({ address, signature: z.string().regex(/^0x[0-9a-fA-F]+$/) }) }),
     async (req, res) => {
       const { address: wallet, signature } = req.valid.body as { address: string; signature: Hex };
-      const pending = await Nonce.find({ address: wallet }).sort({ createdAt: -1 }).limit(5);
+      const pending = await recentNonces(wallet, 5);
 
       let matched: (typeof pending)[number] | undefined;
       for (const candidate of pending) {
@@ -65,16 +65,15 @@ export const authRouter = ({ config, sessions }: AppDeps) => {
         }
       }
       if (!matched) throw unauthorized('The signature could not be verified. Please try signing in again.');
-      await Nonce.deleteMany({ address: wallet }); // single use
+      await deleteNonces(wallet); // single use
 
-      const user = await User.findOne({ walletAddress: wallet.toLowerCase() });
+      const user = await findUserByWallet(wallet);
       if (user && !user.isActive) throw unauthorized('This account has been deactivated.');
       if (!user) {
         res.json({ registered: false, walletProof: await sessions.signWalletProof(wallet) });
         return;
       }
-      user.lastLoginAt = new Date();
-      await user.save();
+      await recordLogin(user.id);
       await sessions.startSession(res, user);
       res.json({ registered: true, user: toSelf(user) });
     },
@@ -104,16 +103,14 @@ export const authRouter = ({ config, sessions }: AppDeps) => {
       const { walletProof, password, ...profile } = req.valid.body;
       const walletAddress = await sessions.verifyWalletProof(walletProof);
 
-      const clash = await User.findOne({
-        $or: [{ walletAddress }, { cnic: profile.cnic }, { email: profile.email }],
-      }).lean();
+      const clash = await findUserClash({ walletAddress, cnic: profile.cnic, email: profile.email });
       if (clash) {
         if (clash.walletAddress === walletAddress) throw conflict('This wallet already has an account.');
         if (clash.cnic === profile.cnic) throw conflict('An account with this CNIC already exists.');
         throw conflict('An account with this email already exists.');
       }
 
-      const user = await User.create({ ...profile, walletAddress, role: 'citizen', passwordHash: await hashPassword(password) });
+      const user = await createUser({ ...profile, walletAddress, role: 'citizen', passwordHash: await hashPassword(password) });
       await sessions.startSession(res, user);
       res.status(201).json({ user: toSelf(user) });
     },
@@ -129,11 +126,10 @@ export const authRouter = ({ config, sessions }: AppDeps) => {
     validate({ body: z.object({ email: z.email(), password: z.string().min(1).max(200) }) }),
     async (req, res) => {
       const { email, password } = req.valid.body as { email: string; password: string };
-      const user = await User.findOne({ email: email.toLowerCase() }).select('+passwordHash');
-      const ok = await verifyPassword(password, user?.passwordHash);
+      const user = await findUserForLogin(email);
+      const ok = await verifyPassword(password, user?.passwordHash ?? undefined);
       if (!user || !ok || !user.isActive) throw unauthorized(LOGIN_ERROR_MESSAGE);
-      user.lastLoginAt = new Date();
-      await user.save();
+      await recordLogin(user.id);
       await sessions.startSession(res, user);
       res.json({ user: toSelf(user) });
     },

@@ -5,13 +5,13 @@ import type { AppDeps } from '../../deps.ts';
 import { validate } from '../../lib/validate.ts';
 import { conflict, notFound, unavailable } from '../../lib/errors.ts';
 import { isStaff, requireAuth, requireRole } from '../../auth/session.ts';
-import { Vehicle, type VehicleDoc } from '../../models/Vehicle.ts';
 import { FUEL_TYPES } from '@taxtron/shared';
-import { Transfer } from '../../models/Transfer.ts';
-import { OwnershipHistory } from '../../models/OwnershipHistory.ts';
-import type { UserDoc } from '../../models/User.ts';
+import { findVehicle, listVehiclesOwnedBy, searchVehicles, updateVehicle, type Vehicle } from '../../repos/vehicles.ts';
+import { pendingTransfersFor } from '../../repos/transfers.ts';
+import { listOwnership } from '../../repos/ownership.ts';
+import type { User } from '../../repos/users.ts';
 
-export const serializeVehicle = (v: VehicleDoc) => ({
+export const serializeVehicle = (v: Vehicle) => ({
   tokenId: v.tokenId,
   plate: v.plate,
   ownerWallet: v.ownerWallet,
@@ -39,8 +39,8 @@ const tokenParam = z.object({ tokenId: z.coerce.number().int().positive() });
 export const vehiclesRouter = (deps: AppDeps) => {
   const router = Router();
 
-  const loadVisible = async (tokenId: number, user: UserDoc) => {
-    const vehicle = await Vehicle.findOne({ tokenId });
+  const loadVisible = async (tokenId: number, user: User, opts: { withHistory?: boolean } = {}) => {
+    const vehicle = await findVehicle(tokenId, opts);
     // Hide other people's vehicles behind 404 rather than 403, so IDs can't be probed.
     if (!vehicle || (!isStaff(user.role) && vehicle.ownerWallet !== user.walletAddress)) throw notFound('Vehicle');
     return vehicle;
@@ -48,11 +48,8 @@ export const vehiclesRouter = (deps: AppDeps) => {
 
   router.get('/mine', requireAuth, async (req, res) => {
     const wallet = req.user!.walletAddress;
-    const vehicles = await Vehicle.find({ ownerWallet: wallet, archived: { $ne: true } }).sort({ registeredAt: -1 });
-    const pending = await Transfer.find({
-      tokenId: { $in: vehicles.map((v) => v.tokenId) },
-      state: { $in: ['requested', 'approved'] },
-    }).lean();
+    const vehicles = await listVehiclesOwnedBy(wallet);
+    const pending = await pendingTransfersFor(vehicles.map((v) => v.tokenId));
     const pendingByToken = new Map(pending.map((t) => [t.tokenId, t]));
     const currentYear = deps.chain.isConfigured() ? await deps.chain.currentYear() : new Date().getUTCFullYear();
     res.json({
@@ -74,15 +71,14 @@ export const vehiclesRouter = (deps: AppDeps) => {
     validate({ query: z.object({ plate: z.string().trim().max(12).optional() }) }),
     async (req, res) => {
       const plate = req.valid.query.plate as string | undefined;
-      const filter = { archived: { $ne: true }, ...(plate ? { plate: new RegExp(`^${normalizePlate(plate)}`) } : {}) };
-      const vehicles = await Vehicle.find(filter).sort({ registeredAt: -1 }).limit(200);
+      const vehicles = await searchVehicles({ platePrefix: plate ? normalizePlate(plate) : undefined, limit: 200 });
       res.json({ vehicles: vehicles.map(serializeVehicle) });
     },
   );
 
   router.get('/:tokenId', requireAuth, validate({ params: tokenParam }), async (req, res) => {
-    const vehicle = await loadVisible(req.valid.params.tokenId, req.user!);
-    const transfer = await Transfer.findOne({ tokenId: vehicle.tokenId, state: { $in: ['requested', 'approved'] } }).lean();
+    const vehicle = await loadVisible(req.valid.params.tokenId, req.user!, { withHistory: true });
+    const [transfer] = await pendingTransfersFor([vehicle.tokenId]);
     res.json({
       vehicle: { ...serializeVehicle(vehicle), history: vehicle.history },
       pendingTransfer: transfer ? { state: transfer.state, toWallet: transfer.toWallet, requestedAt: transfer.requestedAt } : null,
@@ -112,9 +108,8 @@ export const vehiclesRouter = (deps: AppDeps) => {
     async (req, res) => {
       const vehicle = await loadVisible(req.valid.params.tokenId, req.user!);
       if (req.user!.role === 'inspector') throw notFound('Vehicle');
-      Object.assign(vehicle, req.valid.body);
-      await vehicle.save();
-      res.json({ vehicle: serializeVehicle(vehicle) });
+      await updateVehicle(vehicle.tokenId, req.valid.body);
+      res.json({ vehicle: serializeVehicle((await findVehicle(vehicle.tokenId))!) });
     },
   );
 
@@ -123,11 +118,10 @@ export const vehiclesRouter = (deps: AppDeps) => {
    * (scrapped, stolen). The blockchain record cannot be erased, by design: it stays verifiable.
    */
   router.delete('/:tokenId', requireRole('admin'), validate({ params: tokenParam }), async (req, res) => {
-    const vehicle = await Vehicle.findOne({ tokenId: req.valid.params.tokenId });
+    const vehicle = await findVehicle(req.valid.params.tokenId);
     if (!vehicle) throw notFound('Vehicle');
     if (vehicle.status !== 'Suspended') throw conflict('Suspend the vehicle on the blockchain first, then retire its record.');
-    vehicle.archived = true;
-    await vehicle.save();
+    await updateVehicle(vehicle.tokenId, { archived: true });
     res.status(204).end();
   });
 
@@ -156,7 +150,7 @@ export const vehiclesRouter = (deps: AppDeps) => {
   /** ER diagram: OwnershipHistory. Every owner, with start and end dates. */
   router.get('/:tokenId/ownership-history', requireAuth, validate({ params: tokenParam }), async (req, res) => {
     const vehicle = await loadVisible(req.valid.params.tokenId, req.user!);
-    const periods = await OwnershipHistory.find({ tokenId: vehicle.tokenId }).sort({ startDate: -1 });
+    const periods = await listOwnership(vehicle.tokenId);
     const staff = isStaff(req.user!.role);
     res.json({
       owners: periods.map((p) => ({

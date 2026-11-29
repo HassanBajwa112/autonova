@@ -1,5 +1,5 @@
 import { TAX_REMINDER_DAYS, daysUntilTaxDeadline, taxDeadline } from '@taxtron/shared';
-import { Vehicle } from '../../models/Vehicle.ts';
+import { listActiveVehicles } from '../../repos/vehicles.ts';
 import { todayInPakistan } from '../appointments/slots.ts';
 import { notifyWallets } from './service.ts';
 
@@ -17,7 +17,7 @@ export const runTaxReminders = async (now: Date = new Date()): Promise<number> =
   const currentYear = Number(today.slice(0, 4));
   let created = 0;
 
-  const vehicles = await Vehicle.find({ status: 'Active', archived: { $ne: true } }).lean();
+  const vehicles = await listActiveVehicles();
   for (const vehicle of vehicles) {
     const paid = new Set(vehicle.taxPayments.map((p) => p.year));
     const link = `/vehicles/${vehicle.tokenId}`;

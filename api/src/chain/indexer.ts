@@ -1,6 +1,6 @@
 import { taxTronRegistryAbi } from '@taxtron/shared';
 import { logger } from '../logger.ts';
-import { IndexerState } from '../models/IndexerState.ts';
+import { acquireIndexerLease, getIndexerBlock, releaseIndexerLease, setIndexerBlock } from '../repos/chain.ts';
 import { handleEvent, type ChainEvent } from './handlers.ts';
 import { reconcileChain } from './reconcile.ts';
 import type { ChainService } from './service.ts';
@@ -61,21 +61,31 @@ export const createIndexer = (opts: {
 
   const doSync = async () => {
     if (!chain.isConfigured() || !chain.publicClient || !chain.registryAddress) return;
-    const client = chain.publicClient;
+    // Only one instance indexes at a time (matters when several serverless instances run together).
+    if (!(await acquireIndexerLease(stateId, 30))) return;
+    try {
+      await syncChain();
+    } finally {
+      await releaseIndexerLease(stateId).catch(() => undefined);
+    }
+  };
+
+  const syncChain = async () => {
+    const client = chain.publicClient!;
     if (!reconciled) {
       const genesis = await client.getBlock({ blockNumber: 0n });
-      await reconcileChain(`${chain.chainId}:${genesis.hash}:${chain.registryAddress.toLowerCase()}`);
+      await reconcileChain(`${chain.chainId}:${genesis.hash}:${chain.registryAddress!.toLowerCase()}`);
       reconciled = true;
     }
-    const saved = await IndexerState.findById(stateId).lean();
-    let from = saved ? BigInt(saved.lastBlock) + 1n : chain.deployBlock;
+    const saved = await getIndexerBlock(stateId);
+    let from = saved !== undefined ? BigInt(saved) + 1n : chain.deployBlock;
     const head = await client.getBlockNumber();
     status.headBlock = Number(head);
 
     while (from <= head) {
       const to = from + CHUNK - 1n > head ? head : from + CHUNK - 1n;
       const events = (await client.getContractEvents({
-        address: chain.registryAddress,
+        address: chain.registryAddress!,
         abi: taxTronRegistryAbi,
         fromBlock: from,
         toBlock: to,
@@ -89,11 +99,11 @@ export const createIndexer = (opts: {
           onRegistered: opts.onRegistered,
         });
       }
-      await IndexerState.updateOne({ _id: stateId }, { lastBlock: Number(to) }, { upsert: true });
+      await setIndexerBlock(stateId, Number(to));
       status.lastBlock = Number(to);
       from = to + 1n;
     }
-    if (status.lastBlock === null) status.lastBlock = saved?.lastBlock ?? Number(chain.deployBlock) - 1;
+    if (status.lastBlock === null) status.lastBlock = saved ?? Number(chain.deployBlock) - 1;
     status.lagBlocks = Number(head) - (status.lastBlock ?? 0);
     status.lastSyncAt = new Date().toISOString();
     status.lastError = null;

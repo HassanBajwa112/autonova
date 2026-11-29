@@ -1,13 +1,9 @@
-import { Schema, model } from 'mongoose';
 import { logger } from '../logger.ts';
-import { Application } from '../models/Application.ts';
-import { Appointment } from '../models/Appointment.ts';
-import { IndexerState } from '../models/IndexerState.ts';
-import { Transfer } from '../models/Transfer.ts';
-import { Vehicle } from '../models/Vehicle.ts';
-
-const chainMetaSchema = new Schema({ _id: { type: String, required: true }, fingerprint: { type: String, required: true } }, { timestamps: true });
-export const ChainMeta = model('ChainMeta', chainMetaSchema);
+import { deleteAllApplications } from '../repos/applications.ts';
+import { deleteAllAppointments } from '../repos/appointments.ts';
+import { clearIndexerState, getChainFingerprint, setChainFingerprint } from '../repos/chain.ts';
+import { deleteAllTransfers } from '../repos/transfers.ts';
+import { deleteAllVehicles } from '../repos/vehicles.ts';
 
 /**
  * Make sure the database describes the chain it is connected to.
@@ -20,22 +16,21 @@ export const ChainMeta = model('ChainMeta', chainMetaSchema);
  * Returns true when chain-derived data was cleared.
  */
 export const reconcileChain = async (fingerprint: string): Promise<boolean> => {
-  const meta = await ChainMeta.findById('current').lean();
-  if (meta && meta.fingerprint === fingerprint) return false;
+  const previous = await getChainFingerprint();
+  if (previous === fingerprint) return false;
 
   let cleared = false;
-  if (meta) {
-    logger.warn({ previous: meta.fingerprint, current: fingerprint }, 'The chain was reset: clearing records that came from the old chain');
-    await Promise.all([
-      Vehicle.deleteMany({}),
-      Transfer.deleteMany({}),
-      IndexerState.deleteMany({}),
-      // Applications and bookings refer to approvals on the old chain; citizens re-apply.
-      Application.deleteMany({}),
-      Appointment.deleteMany({}),
-    ]);
+  if (previous) {
+    logger.warn({ previous, current: fingerprint }, 'The chain was reset: clearing records that came from the old chain');
+    // Appointments first: they point at applications, which point at nothing the chain still knows.
+    await deleteAllAppointments();
+    await deleteAllVehicles();
+    await deleteAllTransfers();
+    await clearIndexerState();
+    // Applications and bookings refer to approvals on the old chain; citizens re-apply.
+    await deleteAllApplications();
     cleared = true;
   }
-  await ChainMeta.updateOne({ _id: 'current' }, { fingerprint }, { upsert: true });
+  await setChainFingerprint(fingerprint);
   return cleared;
 };

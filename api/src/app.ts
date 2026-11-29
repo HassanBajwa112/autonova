@@ -2,7 +2,7 @@ import express, { type ErrorRequestHandler } from 'express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
-import mongoose from 'mongoose';
+import { isBadIdentifier, isUniqueViolation } from './db/client.ts';
 import type { AppDeps } from './deps.ts';
 import { logger } from './logger.ts';
 import { HttpError, notFound } from './lib/errors.ts';
@@ -24,7 +24,7 @@ import { historyRouter } from './modules/history/routes.ts';
 export const createApp = (deps: AppDeps, indexerStatus: () => IndexerStatus) => {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 'loopback');
+  app.set('trust proxy', deps.config.trustProxy);
 
   app.use(helmet());
 
@@ -100,11 +100,11 @@ export const createApp = (deps: AppDeps, indexerStatus: () => IndexerStatus) => 
       res.status(400).json({ error: { code: 'bad_json', message: 'The request body is not valid JSON.' } });
       return;
     }
-    if (error instanceof mongoose.Error.CastError) {
+    if (isBadIdentifier(error)) {
       res.status(400).json({ error: { code: 'bad_request', message: 'Invalid identifier.' } });
       return;
     }
-    if ((error as { code?: number }).code === 11000) {
+    if (isUniqueViolation(error)) {
       res.status(409).json({ error: { code: 'conflict', message: 'That record already exists.' } });
       return;
     }

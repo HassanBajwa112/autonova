@@ -30,5 +30,8 @@
     "e2e": "npm test -w e2e",
     "fraud": "python3 fraud-service/server.py --port 8001",
     "fraud:test": "cd fraud-service && python3 -m unittest"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }
