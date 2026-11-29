@@ -7,14 +7,22 @@ import postgres, { type Helper, type Sql } from 'postgres';
  */
 let current: Sql | undefined;
 let lastUrl = '';
-let lastOptions: { max?: number } = {};
+let lastOptions: ConnectOptions = {};
 
-export const connectDb = (url: string, options: { max?: number } = {}): Sql => {
+export interface ConnectOptions {
+  /** Connections in the pool. */
+  max?: number;
+  /** Queries sent on one connection before the previous answer arrives. 1 for poolers that cannot pipeline (Supabase). */
+  maxPipeline?: number;
+}
+
+export const connectDb = (url: string, options: ConnectOptions = {}): Sql => {
   lastUrl = url;
   lastOptions = options;
   current = postgres(url, {
     max: options.max ?? 10,
     connect_timeout: 10,
+    ...(options.maxPipeline !== undefined ? { max_pipeline: options.maxPipeline } : {}),
     transform: { ...postgres.camel, undefined: null },
     // Supabase's connection pooler runs in transaction mode, which does not support named prepared statements.
     prepare: false,
