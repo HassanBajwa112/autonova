@@ -44,6 +44,14 @@ const VehicleStep = ({ initial, onNext }: { initial?: Draft; onNext: (draft: Dra
     }
   };
 
+  const enterManually = () => {
+    const value = normalizeSerial(chassis);
+    if (value.length < 5) return setError('Enter the chassis number (VIN) first, then fill in the details yourself.');
+    setError(undefined);
+    setLookup('missing');
+    setDraft({ ...EMPTY_MANUAL, chassisNumber: value });
+  };
+
   const update = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((d) => (d ? { ...d, [key]: value } : d));
 
   const next = () => {
@@ -75,6 +83,13 @@ const VehicleStep = ({ initial, onNext }: { initial?: Draft; onNext: (draft: Dra
             Look up
           </Button>
         </form>
+
+        {!draft && (
+          <p className="text-sm text-ink-2">
+            New or imported vehicle, not from a registered manufacturer?{' '}
+            <button type="button" onClick={enterManually} className="font-semibold text-brand underline">Enter the details manually</button>
+          </p>
+        )}
 
         {catalog?.alreadyRegistered && (
           <Alert tone="danger" title="This vehicle is already registered">
