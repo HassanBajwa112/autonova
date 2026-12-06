@@ -15,7 +15,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RPC = 'http://127.0.0.1:8545';
 const API = 'http://localhost:4000';
 const WEB = 'http://localhost:5173';
-const CHAIN_ID = 31337;
+const CHAIN_ID = 1337;
 
 const color = (code) => (text) => (process.stdout.isTTY ? `\x1b[${code}m${text}\x1b[0m` : text);
 const bold = color('1');
@@ -162,8 +162,10 @@ const main = async () => {
   const deploymentFile = join(root, 'shared/deployments/local.json');
   let deployed = false;
   if (existsSync(deploymentFile)) {
-    const address = JSON.parse(readFileSync(deploymentFile, 'utf8')).contracts?.TaxTronRegistry?.address;
-    deployed = Boolean(address) && (await rpc('eth_getCode', [address, 'latest'])) !== '0x';
+    const recorded = JSON.parse(readFileSync(deploymentFile, 'utf8'));
+    const address = recorded.contracts?.TaxTronRegistry?.address;
+    // A deployment recorded under another chain ID (the old 31337) is stale even if its code survives in saved state.
+    deployed = recorded.chainId === CHAIN_ID && Boolean(address) && (await rpc('eth_getCode', [address, 'latest'])) !== '0x';
   }
   if (deployed) {
     step('Contract already deployed');

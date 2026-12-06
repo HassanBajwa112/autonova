@@ -22,7 +22,7 @@ npm run dev
 
 ### MetaMask
 
-1. Add a network: RPC URL `http://127.0.0.1:8545`, chain ID `31337`, currency `ETH` (the app also offers to add it).
+1. Add a network: RPC URL `http://127.0.0.1:8545`, chain ID `1337`, currency `ETH` (the app also offers to add it).
 2. Import the development recovery phrase from `contracts/package.json` (script `chain`). These keys are public: use them on the local chain only.
 3. MetaMask account 1 is the admin and inspector. Use any other account as a citizen.
 

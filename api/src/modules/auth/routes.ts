@@ -26,7 +26,7 @@ export const authRouter = ({ config, sessions }: AppDeps) => {
       domain: origin.host,
       address: wallet,
       uri: origin.origin,
-      chainId: config.deployment?.chainId ?? 31337,
+      chainId: config.deployment?.chainId ?? 1337,
       nonce,
       issuedAt,
     });

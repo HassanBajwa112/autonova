@@ -70,7 +70,7 @@ const STATUS = ['None', 'Active', 'Suspended'] as const;
 export const createChainService = (config: Config): ChainService => {
   const deployment = config.deployment;
   const chain = defineChain({
-    id: deployment?.chainId ?? 31337,
+    id: deployment?.chainId ?? 1337,
     name: 'AutoNova Local',
     nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
     rpcUrls: { default: { http: [config.rpcUrl] } },

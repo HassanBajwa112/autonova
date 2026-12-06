@@ -136,20 +136,20 @@ describe('chain reset detection', () => {
     const { reconcileChain } = await import('../src/chain/reconcile.ts');
     const { ctx, wallet, inspectionId } = await setup();
     await handleEvent(event('VehicleRegistered', { tokenId: 1n, inspectionId, owner: wallet, plate: 'AAA-0001', feeWei: 1n }), ctx);
-    expect(await reconcileChain('31337:0xgenesisA:0xregistry')).toBe(false);
+    expect(await reconcileChain('1337:0xgenesisA:0xregistry')).toBe(false);
     expect(await countRows('vehicles')).toBe(1);
-    expect(await reconcileChain('31337:0xgenesisA:0xregistry')).toBe(false); // same chain again
+    expect(await reconcileChain('1337:0xgenesisA:0xregistry')).toBe(false); // same chain again
     expect(await countRows('vehicles')).toBe(1);
   });
 
   it('clears chain-derived records when the chain is replaced, keeping accounts', async () => {
     const { reconcileChain } = await import('../src/chain/reconcile.ts');
     const { ctx, wallet, inspectionId } = await setup();
-    await reconcileChain('31337:0xgenesisA:0xregistry');
+    await reconcileChain('1337:0xgenesisA:0xregistry');
     await handleEvent(event('VehicleRegistered', { tokenId: 1n, inspectionId, owner: wallet, plate: 'AAA-0001', feeWei: 1n }), ctx);
     const users = await countRows('users');
 
-    expect(await reconcileChain('31337:0xgenesisB:0xregistry')).toBe(true); // fresh chain, same address
+    expect(await reconcileChain('1337:0xgenesisB:0xregistry')).toBe(true); // fresh chain, same address
     expect(await countRows('vehicles')).toBe(0);
     expect(await countRows('applications')).toBe(0);
     expect(await countRows('users')).toBe(users);

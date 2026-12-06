@@ -18,7 +18,7 @@ const KEYS = {
   buyer: '0xe485d098507f54e7733a205420dfddbe58db035fa577fc294ebd14db90767a52', // account 6
 } as const;
 
-const chain = defineChain({ id: 31337, name: 'TaxTron Local', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } });
+const chain = defineChain({ id: 1337, name: 'TaxTron Local', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } });
 const publicClient = createPublicClient({ chain, transport: http(RPC) });
 const walletFor = (key: Hex) => createWalletClient({ chain, transport: http(RPC), account: privateKeyToAccount(key) });
 

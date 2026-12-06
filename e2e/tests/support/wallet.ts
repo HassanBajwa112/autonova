@@ -3,7 +3,7 @@ import { createWalletClient, defineChain, http, numberToHex, type Hex } from 'vi
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
 
 export const RPC = process.env.RPC_URL ?? 'http://127.0.0.1:8545';
-const chain = defineChain({ id: 31337, name: 'AutoNova Local', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } });
+const chain = defineChain({ id: 1337, name: 'AutoNova Local', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } });
 
 /** Account 0 of the public development mnemonic: the contract admin and an inspector. */
 export const ADMIN_KEY: Hex = '0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d';

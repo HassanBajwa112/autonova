@@ -93,6 +93,6 @@ For each contract event the indexer also writes a `Transaction` row (the admin's
 |---|---|
 | Web app (Vite) | 5173 |
 | API | 4000 |
-| Local chain (Anvil, chain ID 31337) | 8545 |
+| Local chain (Anvil, chain ID 1337) | 8545 |
 | Fraud-detection service (Python) | 8001 |
 | PostgreSQL | 5432 |

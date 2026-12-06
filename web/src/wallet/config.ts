@@ -1,10 +1,10 @@
 import { createConfig, http, injected } from 'wagmi';
 import { defineChain } from 'viem';
 
-const chainId = Number(import.meta.env.VITE_CHAIN_ID ?? 31337);
+const chainId = Number(import.meta.env.VITE_CHAIN_ID ?? 1337);
 const rpcUrl = import.meta.env.VITE_RPC_URL ?? 'http://127.0.0.1:8545';
 
-const NAMES: Record<number, string> = { 31337: 'AutoNova Local', 11155111: 'Sepolia' };
+const NAMES: Record<number, string> = { 1337: 'AutoNova Local', 11155111: 'Sepolia' };
 
 /** The chain the contract is deployed to: the local development chain, or Sepolia for the hosted app. */
 export const taxtronChain = defineChain({

@@ -103,7 +103,7 @@ describe('inspection review', () => {
     const { inspector, citizen, id } = await submit();
     const { body } = await inspector.agent.post(`/api/applications/${id}/prepare-approval`).send({ notes: 'All good' }).expect(200);
     expect(body.transaction).toMatchObject({
-      chainId: 31337,
+      chainId: 1337,
       functionName: 'approveInspection',
       args: {
         inspectionId: inspectionIdFor(id),

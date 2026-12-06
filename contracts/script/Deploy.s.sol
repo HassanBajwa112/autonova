@@ -33,7 +33,7 @@ contract Deploy is Script {
         vm.startBroadcast(deployerKey);
         registry = new TaxTronRegistry(admin, treasury, weiPerPkr);
         registry.grantRole(registry.INSPECTOR_ROLE(), inspector);
-        if (block.chainid == 31337) registry.grantRole(registry.INSPECTOR_ROLE(), LOCAL_INSPECTOR);
+        if (block.chainid == 1337) registry.grantRole(registry.INSPECTOR_ROLE(), LOCAL_INSPECTOR);
         registry.grantRole(registry.REGISTRAR_ROLE(), registrar);
         vm.stopBroadcast();
 

@@ -34,7 +34,7 @@ From the repo root:
 
 ```bash
 npm run contracts:test     # 53 tests, including attack cases from AUDIT.md
-npm run chain              # local chain on :8545, chain ID 31337, state saved in .chain/
+npm run chain              # local chain on :8545, chain ID 1337, state saved in .chain/
 npm run deploy:local       # deploy + write shared/abi and shared/deployments/local.json
 ```
 

@@ -11,7 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const contractsDir = join(here, '..');
 const sharedDir = join(contractsDir, '..', 'shared');
 
-const chainId = Number(process.env.CHAIN_ID ?? 31337);
+const chainId = Number(process.env.CHAIN_ID ?? 1337);
 const network = process.env.NETWORK ?? 'local';
 const rpcUrl = process.env.RPC_URL ?? 'http://127.0.0.1:8545';
 

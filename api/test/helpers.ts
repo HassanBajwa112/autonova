@@ -18,7 +18,7 @@ export const REGISTRY = '0x00000000000000000000000000000000000000aa' as Address;
 
 /** An in-memory stand-in for the contract. Tests mutate its fields to set up scenarios. */
 export class FakeChain implements ChainService {
-  readonly chainId = 31337;
+  readonly chainId = 1337;
   readonly registryAddress = REGISTRY;
   readonly deployBlock = 0n;
   readonly publicClient = undefined;
